@@ -2232,6 +2232,30 @@ pub fn MediaStreamAudioSourceNode::channels(
 }
 
 ///|
+/// W3C `AudioNode.numberOfInputs` (`0` for source nodes).
+pub fn MediaStreamAudioSourceNode::number_of_inputs(
+  _self : MediaStreamAudioSourceNode,
+) -> Int32 {
+  0
+}
+
+///|
+/// W3C `AudioNode.numberOfOutputs` (`1`).
+pub fn MediaStreamAudioSourceNode::number_of_outputs(
+  _self : MediaStreamAudioSourceNode,
+) -> Int32 {
+  1
+}
+
+///|
+/// W3C `AudioNode.channelCount`.
+pub fn MediaStreamAudioSourceNode::channel_count(
+  self : MediaStreamAudioSourceNode,
+) -> Int32 {
+  self.input_channels
+}
+
+///|
 /// Connect this `MediaStreamAudioSourceNode` to `dst`.
 pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect(
   self : MediaStreamAudioSourceNode,

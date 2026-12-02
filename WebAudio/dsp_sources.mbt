@@ -360,6 +360,61 @@ priv struct BufferSourceState {
 }
 
 ///|
+fn hermite_sample(
+  ym1 : Double,
+  y0 : Double,
+  y1 : Double,
+  y2 : Double,
+  frac : Double,
+) -> Double {
+  let c1 = 0.5 * (y1 - ym1)
+  let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
+  let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
+  ((c3 * frac + c2) * frac + c1) * frac + y0
+}
+
+///|
+fn clamp_buf_idx(k : Int32, buf_len : Int32) -> Int32 {
+  if k < 0 {
+    0
+  } else if k >= buf_len {
+    buf_len - 1
+  } else {
+    k
+  }
+}
+
+///|
+fn wrap_loop_idx(k : Int32, ls : Int32, span : Int32, buf_len : Int32) -> Int32 {
+  let mut r = (k - ls) % span
+  if r < 0 {
+    r += span
+  }
+  clamp_buf_idx(ls + r, buf_len)
+}
+
+///|
+fn safe_detune_mul(detune : Double) -> Double {
+  if !is_finite_d(detune) || detune == 0.0 {
+    1.0
+  } else {
+    let clamped = clamp_d(detune, -120000.0, 120000.0)
+    @math.pow(2.0, clamped / 1200.0)
+  }
+}
+
+///|
+fn wrap_loop_pos(pos : Double, loop_s : Double, loop_len : Double) -> Double {
+  let offset = pos - loop_s
+  let wrapped = loop_s + offset - (offset / loop_len).floor() * loop_len
+  if wrapped < loop_s {
+    loop_s
+  } else {
+    wrapped
+  }
+}
+
+///|
 fn AudioGraph::process_buffer_source(
   self : AudioGraph,
   node_id : Int32,
@@ -395,16 +450,18 @@ fn AudioGraph::process_buffer_source(
   self.eval_param_block(st.detune_param, st.detune_buf)
   let buf_sr = buf.sample_rate()
   let buf_len = buf.length()
+  if buf_len <= 0 {
+    st.ended = true
+    self.ended_sources.push(node_id)
+    clear_planar(node.out_buf)
+    return
+  }
+  let buf_len_d = buf_len.to_double()
   let ctx_sr = self.sample_rate
   let rate_ratio = buf_sr / ctx_sr
   let detune_const = is_block_constant(st.detune_buf)
   let detune_mul = if detune_const {
-    let d0 = st.detune_buf[0]
-    if d0 == 0.0 {
-      1.0
-    } else {
-      @math.pow(2.0, d0 / 1200.0)
-    }
+    safe_detune_mul(st.detune_buf[0])
   } else {
     1.0
   }
@@ -413,16 +470,46 @@ fn AudioGraph::process_buffer_source(
   let mut loop_e = if st.loop_end_s > 0.0 {
     st.loop_end_s * buf_sr
   } else {
-    buf_len.to_double()
+    buf_len_d
   }
-  if loop_s < 0.0 {
-    loop_s = 0.0
-  }
-  if loop_e > buf_len.to_double() {
-    loop_e = buf_len.to_double()
+  if st.loop_enabled {
+    if !is_finite_d(loop_s) || !is_finite_d(loop_e) {
+      loop_s = 0.0
+      loop_e = buf_len_d
+    } else {
+      if loop_s < 0.0 {
+        loop_s = 0.0
+      }
+      if loop_e > buf_len_d {
+        loop_e = buf_len_d
+      }
+      // W3C Web Audio 1.1: if loopStart >= loopEnd, fall back to full buffer loop.
+      if loop_e <= loop_s {
+        loop_s = 0.0
+        loop_e = buf_len_d
+      }
+    }
   }
   let valid_loop = st.loop_enabled && loop_e > loop_s
   let loop_len = if valid_loop { loop_e - loop_s } else { 0.0 }
+  let ls = if valid_loop {
+    clamp_buf_idx(loop_s.floor().to_int(), buf_len)
+  } else {
+    0
+  }
+  let le = if valid_loop {
+    let raw_le = loop_e.ceil().to_int()
+    let clamped_le = if raw_le > buf_len { buf_len } else { raw_le }
+    if clamped_le > ls {
+      clamped_le
+    } else {
+      ls + 1
+    }
+  } else {
+    buf_len
+  }
+  let span = if le > ls { le - ls } else { 1 }
+  let start_offset_frames = st.start_offset_s * buf_sr
 
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
     let f = base_frame + i.to_int64()
@@ -433,7 +520,7 @@ fn AudioGraph::process_buffer_source(
       continue
     }
     if !st.offset_initialized {
-      st.read_pos = st.start_offset_s * buf_sr
+      st.read_pos = start_offset_frames
       st.offset_initialized = true
     }
     if st.has_duration && st.elapsed_s >= st.duration_s {
@@ -443,14 +530,28 @@ fn AudioGraph::process_buffer_source(
       }
       continue
     }
+    if !is_finite_d(st.read_pos) {
+      st.ended = true
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = 0.0
+      }
+      continue
+    }
     if valid_loop {
-      while st.read_pos >= loop_e {
-        st.read_pos -= loop_len
+      if st.read_pos >= loop_e {
+        st.read_pos = wrap_loop_pos(st.read_pos, loop_s, loop_len)
+      } else if st.read_pos < loop_s {
+        if start_offset_frames >= loop_s {
+          st.read_pos = wrap_loop_pos(st.read_pos, loop_s, loop_len)
+        } else if st.read_pos < 0.0 {
+          st.ended = true
+          for c = 0; c < ch; c = c + 1 {
+            node.out_buf[c][i] = 0.0
+          }
+          continue
+        }
       }
-      while st.read_pos < loop_s && st.start_offset_s * buf_sr >= loop_s {
-        st.read_pos += loop_len
-      }
-    } else if st.read_pos < 0.0 || st.read_pos >= buf_len.to_double() {
+    } else if st.read_pos < 0.0 || st.read_pos >= buf_len_d {
       st.ended = true
       for c = 0; c < ch; c = c + 1 {
         node.out_buf[c][i] = 0.0
@@ -459,66 +560,44 @@ fn AudioGraph::process_buffer_source(
     }
 
     let pos = st.read_pos
-    let idx0 = pos.floor().to_int()
-    let frac = pos - idx0.to_double()
-    if frac == 0.0 {
+    let idx0 = clamp_buf_idx(pos.floor().to_int(), buf_len)
+    let frac = pos - pos.floor()
+    if frac == 0.0 || buf_len == 1 {
       for c = 0; c < ch; c = c + 1 {
         node.out_buf[c][i] = buf.channels[c][idx0].to_double()
       }
     } else {
-      let (idx_m1, idx1, idx2) = if valid_loop {
-        let ls = loop_s.floor().to_int()
-        let le_raw = loop_e.floor().to_int()
-        let le = if le_raw > ls { le_raw } else { ls + 1 }
-        let span = le - ls
-        let wrap = fn(k : Int32) -> Int32 {
-          let mut r = (k - ls) % span
-          if r < 0 {
-            r += span
-          }
-          let idx = ls + r
-          if idx >= buf_len {
-            buf_len - 1
-          } else {
-            idx
-          }
-        }
-        (wrap(idx0 - 1), wrap(idx0 + 1), wrap(idx0 + 2))
+      let (idx_m1, idx1, idx2) = if valid_loop && pos >= loop_s {
+        (
+          wrap_loop_idx(idx0 - 1, ls, span, buf_len),
+          wrap_loop_idx(idx0 + 1, ls, span, buf_len),
+          wrap_loop_idx(idx0 + 2, ls, span, buf_len),
+        )
       } else {
-        let clamp_idx = fn(k : Int32) -> Int32 {
-          if k < 0 {
-            0
-          } else if k >= buf_len {
-            buf_len - 1
-          } else {
-            k
-          }
-        }
-        (clamp_idx(idx0 - 1), clamp_idx(idx0 + 1), clamp_idx(idx0 + 2))
+        (
+          clamp_buf_idx(idx0 - 1, buf_len),
+          clamp_buf_idx(idx0 + 1, buf_len),
+          clamp_buf_idx(idx0 + 2, buf_len),
+        )
       }
       for c = 0; c < ch; c = c + 1 {
         let plane = buf.channels[c]
-        let ym1 = plane[idx_m1].to_double()
-        let y0 = plane[idx0].to_double()
-        let y1 = plane[idx1].to_double()
-        let y2 = plane[idx2].to_double()
-        let c1 = 0.5 * (y1 - ym1)
-        let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
-        let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
-        node.out_buf[c][i] = ((c3 * frac + c2) * frac + c1) * frac + y0
+        node.out_buf[c][i] = hermite_sample(
+          plane[idx_m1].to_double(),
+          plane[idx0].to_double(),
+          plane[idx1].to_double(),
+          plane[idx2].to_double(),
+          frac,
+        )
       }
     }
 
-    let pr = if detune_const {
+    let raw_pr = if detune_const {
       st.rate_buf[i] * detune_mul
     } else {
-      let detune = st.detune_buf[i]
-      if detune == 0.0 {
-        st.rate_buf[i]
-      } else {
-        st.rate_buf[i] * @math.pow(2.0, detune / 1200.0)
-      }
+      st.rate_buf[i] * safe_detune_mul(st.detune_buf[i])
     }
+    let pr = if is_finite_d(raw_pr) { raw_pr } else { 0.0 }
     st.read_pos += pr * rate_ratio
     st.elapsed_s += pr.abs() / ctx_sr
   }
@@ -541,6 +620,7 @@ priv struct MediaStreamSourceState {
   mut ring : FixedArray[Float]
   mut ring_frames : Int32
   mut read_pos : Double
+  mut closed : Bool
 }
 
 ///|
@@ -553,8 +633,17 @@ fn AudioGraph::process_media_stream_source(
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
   }
-  let ratio = if self.sample_rate > 0.0 && st.in_sr > 0.0 {
-    st.in_sr / self.sample_rate
+  if st.closed {
+    clear_planar(node.out_buf)
+    return
+  }
+  let eff_in_sr = if is_finite_d(st.in_sr) && st.in_sr > 0.0 {
+    st.in_sr
+  } else {
+    self.sample_rate
+  }
+  let ratio = if is_finite_d(self.sample_rate) && self.sample_rate > 0.0 {
+    eff_in_sr / self.sample_rate
   } else {
     1.0
   }
@@ -578,6 +667,44 @@ fn AudioGraph::process_media_stream_source(
       st.read_pos -= consumed.to_double()
     }
   }
+  // Shed excess backlog on clock drift / stalls so capture latency stays bounded
+  let target_backlog = need_in * 2
+  let max_backlog_ms = (eff_in_sr * 0.040).to_int()
+  let max_backlog = if need_in * 4 > max_backlog_ms {
+    need_in * 4
+  } else {
+    max_backlog_ms
+  }
+  let avail_in = st.input.available_read_frames()
+  if avail_in > 0 && avail_in + st.ring_frames > max_backlog {
+    let mut excess = avail_in + st.ring_frames - target_backlog
+    if excess > avail_in {
+      excess = avail_in
+    }
+    let discard_chunk = 512
+    let discard_samples = discard_chunk * ch
+    if st.pull_scratch.length() < discard_samples {
+      st.pull_scratch = FixedArray::make(
+        discard_samples,
+        Float::from_double(0.0),
+      )
+    }
+    while excess > 0 {
+      let n = if excess > discard_chunk { discard_chunk } else { excess }
+      let dropped = st.input.pull_f32_samples(st.pull_scratch, n)
+      if dropped < 0 {
+        st.closed = true
+        st.ring_frames = 0
+        st.read_pos = 0.0
+        clear_planar(node.out_buf)
+        return
+      }
+      if dropped == 0 {
+        break
+      }
+      excess -= dropped
+    }
+  }
   let deficit = need_in - st.ring_frames
   if deficit > 0 {
     let want_samples = deficit * ch
@@ -585,6 +712,13 @@ fn AudioGraph::process_media_stream_source(
       st.pull_scratch = FixedArray::make(want_samples, Float::from_double(0.0))
     }
     let got = st.input.pull_f32_samples(st.pull_scratch, deficit)
+    if got < 0 {
+      st.closed = true
+      st.ring_frames = 0
+      st.read_pos = 0.0
+      clear_planar(node.out_buf)
+      return
+    }
     if got > 0 {
       let new_total = st.ring_frames + got
       let req_cap = new_total * ch
@@ -638,20 +772,35 @@ fn AudioGraph::process_media_stream_source(
     for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
       let pos = st.read_pos
       let i0 = pos.floor().to_int()
-      if i0 >= avail {
+      if i0 < 0 || i0 >= avail {
         for c = 0; c < ch; c = c + 1 {
           node.out_buf[c][i] = 0.0
         }
         continue
       }
       let frac = pos - i0.to_double()
-      let i1 = if i0 + 1 <= max_idx { i0 + 1 } else { max_idx }
-      let b0 = i0 * ch
-      let b1 = i1 * ch
-      for c = 0; c < ch; c = c + 1 {
-        let s0 = st.ring[b0 + c].to_double()
-        let s1 = st.ring[b1 + c].to_double()
-        node.out_buf[c][i] = s0 + (s1 - s0) * frac
+      if frac == 0.0 || max_idx <= 0 {
+        let b0 = i0 * ch
+        for c = 0; c < ch; c = c + 1 {
+          node.out_buf[c][i] = st.ring[b0 + c].to_double()
+        }
+      } else {
+        let im1 = if i0 > 0 { i0 - 1 } else { 0 }
+        let i1 = if i0 + 1 <= max_idx { i0 + 1 } else { max_idx }
+        let i2 = if i0 + 2 <= max_idx { i0 + 2 } else { max_idx }
+        let bm1 = im1 * ch
+        let b0 = i0 * ch
+        let b1 = i1 * ch
+        let b2 = i2 * ch
+        for c = 0; c < ch; c = c + 1 {
+          node.out_buf[c][i] = hermite_sample(
+            st.ring[bm1 + c].to_double(),
+            st.ring[b0 + c].to_double(),
+            st.ring[b1 + c].to_double(),
+            st.ring[b2 + c].to_double(),
+            frac,
+          )
+        }
       }
       st.read_pos += ratio
     }

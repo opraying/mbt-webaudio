@@ -859,7 +859,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_decode_a
 ) {
   let sr = match self.contexts.get(ctx_id) {
     Some(slot) => slot.base.sample_rate()
-    None => 48000.0
+    None =>
+      raise @WebAudio.AudioError::InvalidState("Unknown AudioContext \{ctx_id}")
   }
   let decoded = @WebAudio.decode_wav_bytes(data)
   decoded.resample(sr)
@@ -2417,8 +2418,9 @@ priv struct BrowserPcmRing {
   channels : Int32
   cap : Int32
   ring : FixedArray[Float]
-  mut r_pos : Int32
-  mut w_pos : Int32
+  mut read_pos : Int32
+  mut write_pos : Int32
+  mut buffered : Int32
   mut closed : Bool
 }
 
@@ -2447,8 +2449,9 @@ fn open_browser_pcm_stream(
     channels: ch,
     cap,
     ring: FixedArray::make(cap * ch, Float::from_double(0.0)),
-    r_pos: 0,
-    w_pos: 0,
+    read_pos: 0,
+    write_pos: 0,
+    buffered: 0,
     closed: false,
   }
   let ctx_any = ctx.as_any()
@@ -2478,8 +2481,8 @@ fn open_browser_pcm_stream(
           ch_data.push(arr)
         }
         for i = 0; i < n; i = i + 1 {
-          if state.r_pos < state.w_pos && !state.closed {
-            let base = state.r_pos % state.cap * state.channels
+          if state.buffered > 0 && !state.closed {
+            let base = state.read_pos * state.channels
             for c = 0; c < out_ch; c = c + 1 {
               let sample = if c < state.channels {
                 state.ring[base + c].to_double()
@@ -2488,7 +2491,8 @@ fn open_browser_pcm_stream(
               }
               ch_data[c].set(i, sample)
             }
-            state.r_pos += 1
+            state.read_pos = (state.read_pos + 1) % state.cap
+            state.buffered -= 1
           } else {
             for c = 0; c < out_ch; c = c + 1 {
               ch_data[c].set(i, 0.0)
@@ -2539,12 +2543,14 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
 ) {
   self.state.closed = true
   match self.proc {
-    Some(p) =>
+    Some(p) => {
+      p.set("onaudioprocess", @JsRuntime.null())
       ignore(
         p.call_method("disconnect", []) catch {
           _ => @JsRuntime.undefined()
         },
       )
+    }
     None => ()
   }
   @JsRuntime.run_async(async fn() { self.ctx.close() catch { _ => () } })
@@ -2561,11 +2567,10 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
   let ch = self.state.channels
   let frame_bytes = ch * 4
   let frames = pcm_le.length() / frame_bytes
-  let queued = self.state.w_pos - self.state.r_pos
-  let free = self.state.cap - queued
+  let free = self.state.cap - self.state.buffered
   let n = if frames < free { frames } else { free }
   for i = 0; i < n; i = i + 1 {
-    let base = self.state.w_pos % self.state.cap * ch
+    let base = self.state.write_pos * ch
     for c = 0; c < ch; c = c + 1 {
       let off = (i * ch + c) * 4
       let bits = pcm_le[off].to_uint() |
@@ -2574,7 +2579,8 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
         (pcm_le[off + 3].to_uint() << 24)
       self.state.ring[base + c] = Float::reinterpret_from_uint(bits)
     }
-    self.state.w_pos += 1
+    self.state.write_pos = (self.state.write_pos + 1) % self.state.cap
+    self.state.buffered += 1
   }
   n
 }
@@ -2591,19 +2597,19 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
   let ch = self.state.channels
   let max_frames = samples.length() / ch
   let frames = if frame_count < max_frames { frame_count } else { max_frames }
-  let queued = self.state.w_pos - self.state.r_pos
-  let free = self.state.cap - queued
+  let free = self.state.cap - self.state.buffered
   let n = if frames < free { frames } else { free }
   if n <= 0 {
     return 0
   }
   for i = 0; i < n; i = i + 1 {
-    let base = self.state.w_pos % self.state.cap * ch
+    let base = self.state.write_pos * ch
     let src_base = i * ch
     for c = 0; c < ch; c = c + 1 {
       self.state.ring[base + c] = samples[src_base + c]
     }
-    self.state.w_pos += 1
+    self.state.write_pos = (self.state.write_pos + 1) % self.state.cap
+    self.state.buffered += 1
   }
   n
 }
@@ -2615,7 +2621,7 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
   if self.state.closed {
     return 0
   }
-  let free = self.state.cap - (self.state.w_pos - self.state.r_pos)
+  let free = self.state.cap - self.state.buffered
   if free > 0 {
     free
   } else {
@@ -2630,9 +2636,8 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
   if self.state.closed {
     return 0
   }
-  let queued = self.state.w_pos - self.state.r_pos
-  if queued > 0 {
-    queued
+  if self.state.buffered > 0 {
+    self.state.buffered
   } else {
     0
   }
@@ -2707,6 +2712,11 @@ pub async fn open_microphone_stream() -> @Media.MediaStream raise @WebAudio.Audi
   let devices = @Media.navigator_media_devices(nav) catch {
     err => raise js_err_to_audio_error(err)
   }
+  if @JsRuntime.is_nullish(devices.as_any()) {
+    raise @WebAudio.AudioError::NotSupported(
+      "navigator.mediaDevices is unavailable (requires secure context)",
+    )
+  }
   devices.get_user_media(audio=@JsRuntime.as_any(true)) catch {
     err => raise js_err_to_audio_error(err)
   }
@@ -2757,7 +2767,7 @@ pub fn BrowserAudioInputDriver::new() -> BrowserAudioInputDriver {
 pub impl @WebAudio.AudioInputDriver for BrowserAudioInputDriver with fn is_input_supported(
   _self,
 ) {
-  is_available()
+  false
 }
 
 ///|

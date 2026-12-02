@@ -283,7 +283,7 @@ pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn output_l
 pub struct LinuxAudioDriver {
   priv allow_null_fallback : Bool
   priv app_name : String
-  priv streams : Array[LinuxAudioStream]
+  priv mut last : LinuxAudioStream?
 }
 
 ///|
@@ -292,7 +292,7 @@ pub fn LinuxAudioDriver::new(
   allow_null_fallback~ : Bool = true,
   app_name~ : String = "opraying-webaudio",
 ) -> LinuxAudioDriver {
-  { allow_null_fallback, app_name, streams: [], }
+  { allow_null_fallback, app_name, last: None, }
 }
 
 ///|
@@ -300,11 +300,7 @@ pub fn LinuxAudioDriver::new(
 pub fn LinuxAudioDriver::last_stream(
   self : LinuxAudioDriver,
 ) -> LinuxAudioStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -350,7 +346,7 @@ pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver with fn open_stream(
     allow_null_fallback=self.allow_null_fallback,
     app_name=self.app_name,
   )
-  self.streams.push(stream)
+  self.last = Some(stream)
   stream
 }
 
@@ -485,7 +481,12 @@ pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn pull
   if ch <= 0 || max_frames <= 0 {
     return 0
   }
-  self.inner.pull_f32_samples(out, max_samples=max_frames * ch)
+  let max_f = out.length() / ch
+  let f = if max_frames < max_f { max_frames } else { max_f }
+  if f <= 0 {
+    return 0
+  }
+  self.inner.pull_f32_samples(out, max_samples=f * ch)
 }
 
 ///|
@@ -514,7 +515,7 @@ pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn chan
 pub struct LinuxAudioInputDriver {
   priv allow_null_fallback : Bool
   priv app_name : String
-  priv streams : Array[LinuxAudioInputStream]
+  priv mut last : LinuxAudioInputStream?
 }
 
 ///|
@@ -523,7 +524,7 @@ pub fn LinuxAudioInputDriver::new(
   allow_null_fallback~ : Bool = true,
   app_name~ : String = "opraying-webaudio",
 ) -> LinuxAudioInputDriver {
-  { allow_null_fallback, app_name, streams: [], }
+  { allow_null_fallback, app_name, last: None, }
 }
 
 ///|
@@ -531,11 +532,7 @@ pub fn LinuxAudioInputDriver::new(
 pub fn LinuxAudioInputDriver::last_stream(
   self : LinuxAudioInputDriver,
 ) -> LinuxAudioInputStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -577,7 +574,7 @@ pub impl @WebAudio.AudioInputDriver for LinuxAudioInputDriver with fn open_input
     allow_null_fallback=self.allow_null_fallback,
     app_name=self.app_name,
   )
-  self.streams.push(s)
+  self.last = Some(s)
   s
 }
 

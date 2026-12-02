@@ -317,6 +317,7 @@ pub fn AudioHost::destination_node_id(Self, Int32) -> Int32
 pub fn AudioHost::destroy_context(Self, Int32) -> Int32
 pub fn AudioHost::disconnect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
 pub fn AudioHost::disconnect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
+pub fn AudioHost::get_base_latency(Self, Int32) -> Double
 pub fn AudioHost::get_buffer_channel_f32_le(Self, Int32, Int32, Int32) -> Bytes
 pub fn AudioHost::get_buffer_channels(Self, Int32, Int32) -> Int32
 pub fn AudioHost::get_buffer_length(Self, Int32, Int32) -> Int32
@@ -325,10 +326,12 @@ pub fn AudioHost::get_channels(Self, Int32) -> Int32
 pub fn AudioHost::get_current_time(Self, Int32) -> Double
 pub fn AudioHost::get_node_prop_num(Self, Int32, Int32, String) -> Double
 pub fn AudioHost::get_node_prop_str(Self, Int32, Int32, String) -> String
+pub fn AudioHost::get_output_latency(Self, Int32) -> Double
 pub fn AudioHost::get_sample_rate(Self, Int32) -> Double
 pub fn AudioHost::get_state(Self, Int32) -> Int32
 pub fn AudioHost::has_running_live_contexts(Self) -> Bool
 pub fn AudioHost::input_backend_name(Self) -> String
+pub fn AudioHost::is_input_stream_muted(Self, Int32) -> Bool
 pub fn AudioHost::is_input_supported(Self) -> Bool
 pub fn AudioHost::is_native_output_supported(Self) -> Bool
 pub fn AudioHost::last_error(Self) -> String
@@ -342,6 +345,7 @@ pub fn AudioHost::pump_running_streams(Self, max_quanta_per_stream? : Int32) -> 
 pub fn AudioHost::registry(Self) -> AudioSessionRegistry
 pub fn AudioHost::render_offline_f32_le(Self, Int32, Int32) -> Bytes
 pub fn AudioHost::set_buffer_channel_f32_le(Self, Int32, Int32, Int32, BytesView) -> Int32
+pub fn AudioHost::set_input_stream_muted(Self, Int32, Bool) -> Int32
 pub fn AudioHost::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
 pub fn AudioHost::set_node_prop_str(Self, Int32, Int32, String, String) -> Int32
 pub fn AudioHost::set_periodic_wave_coeffs(Self, Int32, Int32, BytesView, BytesView, Bool) -> Int32
@@ -742,6 +746,7 @@ pub impl AudioInputStreamHandle for LoopbackAudioInputStream
 pub struct MediaStreamAudioSourceNode {
   // private fields
 }
+pub fn MediaStreamAudioSourceNode::channel_count(Self) -> Int32
 pub fn MediaStreamAudioSourceNode::channels(Self) -> Int32
 pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
 pub fn MediaStreamAudioSourceNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
@@ -749,6 +754,8 @@ pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect_to(Self, D, output? : 
 pub fn MediaStreamAudioSourceNode::disconnect(Self) -> Unit
 pub fn[D : AudioNode] MediaStreamAudioSourceNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
 pub fn MediaStreamAudioSourceNode::node_id(Self) -> Int32
+pub fn MediaStreamAudioSourceNode::number_of_inputs(Self) -> Int32
+pub fn MediaStreamAudioSourceNode::number_of_outputs(Self) -> Int32
 pub fn MediaStreamAudioSourceNode::sample_rate(Self) -> Double
 pub impl AudioNode for MediaStreamAudioSourceNode
 

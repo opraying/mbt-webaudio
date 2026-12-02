@@ -144,7 +144,7 @@ pub fn Win32AudioStream::push_f32_samples(
   if f <= 0 {
     return 0
   }
-  self.inner.push_f32_array(samples[:f * ch]) catch {
+  self.inner.push_f32_samples(samples, frame_count=f) catch {
     _ => 0
   }
 }
@@ -218,8 +218,10 @@ pub fn Win32AudioStream::available_write_frames(
     return 0
   }
   let clk = self.inner.clock() catch { _ => return 0 }
-  if clk.buffer_frames > clk.queued_frames {
-    (clk.buffer_frames - clk.queued_frames).reinterpret_as_int()
+  let ring_cap = self.inner.ring_frames()
+  let cap = if ring_cap > 0U { ring_cap } else { clk.buffer_frames }
+  if cap > clk.queued_frames {
+    (cap - clk.queued_frames).reinterpret_as_int()
   } else {
     0
   }
@@ -328,7 +330,7 @@ pub impl @WebAudio.AudioOutputStreamHandle for Win32AudioStream with fn output_l
 pub struct Win32AudioDriver {
   priv mock : Bool
   priv allow_mock_fallback : Bool
-  priv streams : Array[Win32AudioStream]
+  priv mut last : Win32AudioStream?
 }
 
 ///|
@@ -337,7 +339,7 @@ pub fn Win32AudioDriver::new(
   mock~ : Bool = false,
   allow_mock_fallback~ : Bool = false,
 ) -> Win32AudioDriver {
-  { mock, allow_mock_fallback, streams: [], }
+  { mock, allow_mock_fallback, last: None, }
 }
 
 ///|
@@ -345,11 +347,7 @@ pub fn Win32AudioDriver::new(
 pub fn Win32AudioDriver::last_stream(
   self : Win32AudioDriver,
 ) -> Win32AudioStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -395,7 +393,7 @@ pub impl @WebAudio.AudioOutputDriver for Win32AudioDriver with fn open_stream(
         }
     }
   }
-  self.streams.push(stream)
+  self.last = Some(stream)
   stream
 }
 
@@ -564,7 +562,16 @@ pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn pull
   if self.closed {
     return -1
   }
-  self.inner.pull_f32_samples(out, frame_count=max_frames) catch {
+  let ch = self.inner.channels().reinterpret_as_int()
+  if ch <= 0 || max_frames <= 0 {
+    return 0
+  }
+  let max_f = out.length() / ch
+  let f = if max_frames < max_f { max_frames } else { max_f }
+  if f <= 0 {
+    return 0
+  }
+  self.inner.pull_f32_samples(out, frame_count=f) catch {
     _ => -1
   }
 }
@@ -599,7 +606,7 @@ pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn chan
 pub struct Win32AudioInputDriver {
   priv mock : Bool
   priv allow_mock_fallback : Bool
-  priv streams : Array[Win32AudioInputStream]
+  priv mut last : Win32AudioInputStream?
 }
 
 ///|
@@ -608,7 +615,7 @@ pub fn Win32AudioInputDriver::new(
   mock~ : Bool = false,
   allow_mock_fallback~ : Bool = false,
 ) -> Win32AudioInputDriver {
-  { mock, allow_mock_fallback, streams: [], }
+  { mock, allow_mock_fallback, last: None, }
 }
 
 ///|
@@ -616,11 +623,7 @@ pub fn Win32AudioInputDriver::new(
 pub fn Win32AudioInputDriver::last_stream(
   self : Win32AudioInputDriver,
 ) -> Win32AudioInputStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -666,7 +669,7 @@ pub impl @WebAudio.AudioInputDriver for Win32AudioInputDriver with fn open_input
         }
     }
   }
-  self.streams.push(s)
+  self.last = Some(s)
   s
 }
 

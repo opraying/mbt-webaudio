@@ -991,13 +991,21 @@ pub fn AudioGraph::create_media_stream_source(
   stream : &AudioInputStreamHandle,
 ) -> MediaStreamAudioSourceNode raise AudioError {
   let id = AudioBackend::create_media_stream_source(self, 0, stream)
-  {
-    backend: self,
-    ctx_id: 0,
-    id,
-    input_sample_rate: stream.sample_rate(),
-    input_channels: stream.channels(),
+  let raw_sr = stream.sample_rate()
+  let input_sample_rate = if is_finite_d(raw_sr) && raw_sr > 0.0 {
+    raw_sr
+  } else {
+    self.sample_rate
   }
+  let raw_ch = stream.channels()
+  let input_channels = if raw_ch < 1 {
+    1
+  } else if raw_ch > 32 {
+    32
+  } else {
+    raw_ch
+  }
+  { backend: self, ctx_id: 0, id, input_sample_rate, input_channels, }
 }
 
 ///|
@@ -1673,8 +1681,9 @@ pub impl AudioBackend for AudioGraph with fn create_media_stream_source(
 ) {
   let in_ch = stream.channels()
   let ch = if in_ch < 1 { 1 } else if in_ch > 32 { 32 } else { in_ch }
-  let in_sr = if stream.sample_rate() > 0.0 {
-    stream.sample_rate()
+  let raw_sr = stream.sample_rate()
+  let in_sr = if is_finite_d(raw_sr) && raw_sr > 0.0 {
+    raw_sr
   } else {
     self.sample_rate
   }
@@ -1687,6 +1696,7 @@ pub impl AudioBackend for AudioGraph with fn create_media_stream_source(
       ring: FixedArray::make(1024 * ch, Float::from_double(0.0)),
       ring_frames: 0,
       read_pos: 0.0,
+      closed: false,
     }),
     channel_count=ch,
     channel_count_mode=Max,
@@ -2325,6 +2335,9 @@ pub impl AudioBackend for AudioGraph with fn source_start(
   if has_duration && (!is_finite_d(duration) || duration < 0.0) {
     raise RangeError("start(duration) must be >= 0.0")
   }
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   let f = (when * self.sample_rate).round().to_int64()
   let start_f = if f < self.current_frame { self.current_frame } else { f }
   match self.nodes[node_id].kind {
@@ -2367,6 +2380,9 @@ pub impl AudioBackend for AudioGraph with fn source_stop(
 ) {
   if !is_finite_d(when) || when < 0.0 {
     raise RangeError("stop(when) must be >= 0.0")
+  }
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
   }
   let f = (when * self.sample_rate).round().to_int64()
   let stop_f = if f < self.current_frame { self.current_frame } else { f }
@@ -2414,6 +2430,9 @@ pub impl AudioBackend for AudioGraph with fn osc_get_type(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return Sine
+  }
   match self.nodes[node_id].kind {
     Osc(st) => st.osc_type
     _ => Sine
@@ -2427,6 +2446,9 @@ pub impl AudioBackend for AudioGraph with fn osc_set_type(
   node_id,
   osc_type,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Osc(st) => st.osc_type = osc_type
     _ => ()
@@ -2440,6 +2462,9 @@ pub impl AudioBackend for AudioGraph with fn osc_set_periodic_wave(
   node_id,
   wave,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     Osc(st) => {
       st.pw_table = build_periodic_wave_table(
@@ -2460,6 +2485,9 @@ pub impl AudioBackend for AudioGraph with fn node_set_buffer(
   node_id,
   buffer,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => {
       if st.buffer is Some(_) && buffer is Some(_) {
@@ -2495,6 +2523,9 @@ pub impl AudioBackend for AudioGraph with fn node_get_buffer(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return None
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.buffer
     Convolver(st) => st.buffer
@@ -2508,6 +2539,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return false
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_enabled
     _ => false
@@ -2521,6 +2555,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop(
   node_id,
   enabled,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_enabled = enabled
     _ => ()
@@ -2533,6 +2570,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop_start(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 0.0
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_start_s
     _ => 0.0
@@ -2546,6 +2586,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop_start(
   node_id,
   sec,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_start_s = sec
     _ => ()
@@ -2558,6 +2601,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop_end(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 0.0
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_end_s
     _ => 0.0
@@ -2571,6 +2617,9 @@ pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop_end(
   node_id,
   sec,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     BufferSource(st) => st.loop_end_s = sec
     _ => ()
@@ -2583,6 +2632,9 @@ pub impl AudioBackend for AudioGraph with fn biquad_get_type(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return Lowpass
+  }
   match self.nodes[node_id].kind {
     Biquad(st) => st.filter_type
     _ => Lowpass
@@ -2596,6 +2648,9 @@ pub impl AudioBackend for AudioGraph with fn biquad_set_type(
   node_id,
   ty,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Biquad(st) => st.filter_type = ty
     _ => ()
@@ -2611,6 +2666,9 @@ pub impl AudioBackend for AudioGraph with fn filter_get_frequency_response(
   mag_out,
   phase_out,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     Biquad(st) =>
       eval_biquad_frequency_response(
@@ -2643,6 +2701,9 @@ pub impl AudioBackend for AudioGraph with fn wave_shaper_set_curve(
   node_id,
   curve,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     WaveShaper(st) =>
       match curve {
@@ -2666,6 +2727,9 @@ pub impl AudioBackend for AudioGraph with fn wave_shaper_get_oversample(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return None_
+  }
   match self.nodes[node_id].kind {
     WaveShaper(st) => st.oversample
     _ => None_
@@ -2679,6 +2743,9 @@ pub impl AudioBackend for AudioGraph with fn wave_shaper_set_oversample(
   node_id,
   mode,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     WaveShaper(st) => st.oversample = mode
     _ => ()
@@ -2691,6 +2758,9 @@ pub impl AudioBackend for AudioGraph with fn convolver_get_normalize(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return true
+  }
   match self.nodes[node_id].kind {
     Convolver(st) => st.normalize
     _ => true
@@ -2704,6 +2774,9 @@ pub impl AudioBackend for AudioGraph with fn convolver_set_normalize(
   node_id,
   normalize,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Convolver(st) => {
       st.normalize = normalize
@@ -2721,6 +2794,9 @@ pub impl AudioBackend for AudioGraph with fn panner_get_panning_model(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return Equalpower
+  }
   match self.nodes[node_id].kind {
     Panner3D(st) => st.panning_model
     _ => Equalpower
@@ -2734,6 +2810,9 @@ pub impl AudioBackend for AudioGraph with fn panner_set_panning_model(
   node_id,
   model,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Panner3D(st) => st.panning_model = model
     _ => ()
@@ -2746,6 +2825,9 @@ pub impl AudioBackend for AudioGraph with fn panner_get_distance_model(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return Inverse
+  }
   match self.nodes[node_id].kind {
     Panner3D(st) => st.distance_model
     _ => Inverse
@@ -2759,6 +2841,9 @@ pub impl AudioBackend for AudioGraph with fn panner_set_distance_model(
   node_id,
   model,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Panner3D(st) => st.distance_model = model
     _ => ()
@@ -2772,6 +2857,9 @@ pub impl AudioBackend for AudioGraph with fn panner_get_scalar(
   node_id,
   prop,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 0.0
+  }
   match self.nodes[node_id].kind {
     Panner3D(st) =>
       match prop {
@@ -2797,6 +2885,9 @@ pub impl AudioBackend for AudioGraph with fn panner_set_scalar(
 ) {
   if !is_finite_d(value) {
     raise RangeError("PannerNode property \{prop} must be finite")
+  }
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
   }
   match self.nodes[node_id].kind {
     Panner3D(st) =>
@@ -2839,6 +2930,9 @@ pub impl AudioBackend for AudioGraph with fn compressor_reduction(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 0.0
+  }
   match self.nodes[node_id].kind {
     Compressor(st) => st.reduction_db
     _ => 0.0
@@ -2851,6 +2945,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_fft_size(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 2048
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.fft_size
     _ => 2048
@@ -2868,6 +2965,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_set_fft_size(
     raise RangeError(
       "fft_size must be a power of 2 in 32..=32768 (got \{size})",
     )
+  }
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
   }
   match self.nodes[node_id].kind {
     Analyser(st) =>
@@ -2889,6 +2989,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_min_decibels(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return -100.0
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.min_db
     _ => -100.0
@@ -2902,6 +3005,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_set_min_decibels(
   node_id,
   value,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => {
       if !is_finite_d(value) || value >= st.max_db {
@@ -2919,6 +3025,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_max_decibels(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return -30.0
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.max_db
     _ => -30.0
@@ -2932,6 +3041,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_set_max_decibels(
   node_id,
   value,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => {
       if !is_finite_d(value) || value <= st.min_db {
@@ -2949,6 +3061,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_smoothing(
   _ctx_id,
   node_id,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return 0.8
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.smoothing
     _ => 0.8
@@ -2965,6 +3080,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_set_smoothing(
   if !is_finite_d(value) || value < 0.0 || value > 1.0 {
     raise RangeError("smoothing_time_constant must be in [0.0, 1.0]")
   }
+  if node_id < 0 || node_id >= self.nodes.length() {
+    raise InvalidState("invalid node id \{node_id}")
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.smoothing = value
     _ => raise InvalidState("node is not an AnalyserNode")
@@ -2978,6 +3096,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_float_time(
   node_id,
   out,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.copy_float_time(out)
     _ => ()
@@ -2991,6 +3112,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_byte_time(
   node_id,
   out,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.copy_byte_time(out)
     _ => ()
@@ -3004,6 +3128,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_float_freq(
   node_id,
   out,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.copy_float_freq(self.quantum_seq, out)
     _ => ()
@@ -3017,6 +3144,9 @@ pub impl AudioBackend for AudioGraph with fn analyser_get_byte_freq(
   node_id,
   out,
 ) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return
+  }
   match self.nodes[node_id].kind {
     Analyser(st) => st.copy_byte_freq(self.quantum_seq, out)
     _ => ()

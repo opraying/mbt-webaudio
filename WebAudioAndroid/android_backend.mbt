@@ -268,7 +268,7 @@ pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream with fn output
 /// Android `AudioOutputDriver` creating `AndroidAudioStream` instances.
 pub struct AndroidAudioDriver {
   priv low_latency : Bool
-  priv streams : Array[AndroidAudioStream]
+  priv mut last : AndroidAudioStream?
 }
 
 ///|
@@ -276,7 +276,7 @@ pub struct AndroidAudioDriver {
 pub fn AndroidAudioDriver::new(
   low_latency~ : Bool = true,
 ) -> AndroidAudioDriver {
-  { low_latency, streams: [], }
+  { low_latency, last: None, }
 }
 
 ///|
@@ -284,11 +284,7 @@ pub fn AndroidAudioDriver::new(
 pub fn AndroidAudioDriver::last_stream(
   self : AndroidAudioDriver,
 ) -> AndroidAudioStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -317,7 +313,7 @@ pub impl @WebAudio.AudioOutputDriver for AndroidAudioDriver with fn open_stream(
     channels~,
     low_latency=self.low_latency,
   )
-  self.streams.push(stream)
+  self.last = Some(stream)
   stream
 }
 
@@ -407,17 +403,37 @@ pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec with fn decode_audio_b
         "MediaExtractor found no audio track",
       )
   }
-  let mut dec_sr = track_fmt.get_integer("sample-rate")
-  let mut dec_ch = track_fmt.get_integer("channel-count")
+  let mut dec_sr = if track_fmt.contains_key("sample-rate") {
+    track_fmt.get_integer("sample-rate")
+  } else {
+    0
+  }
+  let mut dec_ch = if track_fmt.contains_key("channel-count") {
+    track_fmt.get_integer("channel-count")
+  } else {
+    0
+  }
+  let mut pcm_enc = if track_fmt.contains_key(
+      @AndroidMedia.MediaFormat_KEY_PCM_ENCODING,
+    ) {
+    track_fmt.get_integer(@AndroidMedia.MediaFormat_KEY_PCM_ENCODING)
+  } else {
+    2 // AudioFormat.ENCODING_PCM_16BIT
+  }
   let codec = @AndroidMedia.MediaCodec::create_decoder_by_type(selected_mime) catch {
     err =>
       raise @WebAudio.AudioError::EncodingError(
         "MediaCodec createDecoderByType failed: \{err}",
       )
   }
+  let mut started = false
   defer {
-    codec.stop()
+    if started {
+      codec.stop()
+      ignore(@JniRuntime.check_jni() catch { _ => () })
+    }
     codec.release()
+    ignore(@JniRuntime.check_jni() catch { _ => () })
   }
   codec.configure(
     Some(track_fmt),
@@ -425,10 +441,24 @@ pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec with fn decode_audio_b
     (None : @AndroidMedia.MediaCrypto?),
     0,
   )
+  @JniRuntime.check_jni() catch {
+    err =>
+      raise @WebAudio.AudioError::EncodingError(
+        "MediaCodec configure failed: \{err}",
+      )
+  }
   codec.start()
+  @JniRuntime.check_jni() catch {
+    err =>
+      raise @WebAudio.AudioError::EncodingError(
+        "MediaCodec start failed: \{err}",
+      )
+  }
+  started = true
 
   let info = @AndroidMedia.MediaCodec_BufferInfo::new()
   let pcm : Array[Float] = []
+  let mut jbyte_scratch : @JniRuntime.JByteArray? = None
   let mut input_eos = false
   let mut output_eos = false
   let mut idle_iters = 0
@@ -466,13 +496,42 @@ pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec with fn decode_audio_b
       if sz > 0 {
         match codec.get_output_buffer(out_idx) {
           Some(out_buf) => {
-            let samples = sz / 2
-            for k = 0; k < samples; k = k + 1 {
-              let b0 = out_buf.get_int(off + k * 2).to_int()
-              let b1 = out_buf.get_int(off + k * 2 + 1).to_int()
-              let u = b0 | (b1 << 8)
-              let s = if u >= 32768 { u - 65536 } else { u }
-              pcm.push(Float::from_double(s.to_double() / 32768.0))
+            let jtmp_opt = match jbyte_scratch {
+              Some(b) if b.length() >= sz => Some(b)
+              _ =>
+                match @JniRuntime.JByteArray::make(sz) {
+                  Some(b) => {
+                    jbyte_scratch = Some(b)
+                    Some(b)
+                  }
+                  None => None
+                }
+            }
+            if jtmp_opt is Some(jtmp) {
+              ignore(out_buf.position_int(off))
+              ignore(out_buf.get_array_byte_int_int(jtmp, 0, sz))
+              let chunk = jtmp.clamped_view(start=0, end=sz)
+              if pcm_enc == @AndroidMedia.AudioFormat_ENCODING_PCM_FLOAT {
+                let samples = chunk.length() / 4
+                for k = 0; k < samples; k = k + 1 {
+                  let base = k * 4
+                  let bits = chunk[base].to_uint() |
+                    (chunk[base + 1].to_uint() << 8) |
+                    (chunk[base + 2].to_uint() << 16) |
+                    (chunk[base + 3].to_uint() << 24)
+                  pcm.push(Float::reinterpret_from_uint(bits))
+                }
+              } else {
+                let samples = chunk.length() / 2
+                for k = 0; k < samples; k = k + 1 {
+                  let base = k * 2
+                  let b0 = chunk[base].to_int()
+                  let b1 = chunk[base + 1].to_int()
+                  let u = b0 | (b1 << 8)
+                  let s = if u >= 32768 { u - 65536 } else { u }
+                  pcm.push(Float::from_double(s.to_double() / 32768.0))
+                }
+              }
             }
           }
           None => ()
@@ -485,13 +544,20 @@ pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec with fn decode_audio_b
       }
     } else if out_idx == @AndroidMedia.MediaCodec_INFO_OUTPUT_FORMAT_CHANGED {
       let ofmt = codec.output_format()
-      let sr2 = ofmt.get_integer("sample-rate")
-      let ch2 = ofmt.get_integer("channel-count")
-      if sr2 > 0 {
-        dec_sr = sr2
+      if ofmt.contains_key("sample-rate") {
+        let sr2 = ofmt.get_integer("sample-rate")
+        if sr2 > 0 {
+          dec_sr = sr2
+        }
       }
-      if ch2 > 0 {
-        dec_ch = ch2
+      if ofmt.contains_key("channel-count") {
+        let ch2 = ofmt.get_integer("channel-count")
+        if ch2 > 0 {
+          dec_ch = ch2
+        }
+      }
+      if ofmt.contains_key(@AndroidMedia.MediaFormat_KEY_PCM_ENCODING) {
+        pcm_enc = ofmt.get_integer(@AndroidMedia.MediaFormat_KEY_PCM_ENCODING)
       }
     } else {
       idle_iters += 1
@@ -560,6 +626,18 @@ pub fn AndroidAudioInputStream::open(
     @AndroidMedia.AudioFormat_ENCODING_PCM_FLOAT,
     buf_bytes,
   )
+  @JniRuntime.check_jni() catch {
+    err =>
+      raise @WebAudio.AudioError::InvalidState(
+        "AudioRecord::new failed: \{err}",
+      )
+  }
+  if recorder.state() != @AndroidMedia.AudioRecord_STATE_INITIALIZED {
+    recorder.release()
+    raise @WebAudio.AudioError::NotSupported(
+      "AudioRecord failed to initialize (check RECORD_AUDIO permission)",
+    )
+  }
   {
     recorder: Some(recorder),
     loopback: None,
@@ -650,11 +728,14 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn cl
   if self.closed {
     return
   }
+  let was_running = self.running
   self.closed = true
   self.running = false
   match (self.recorder, self.loopback) {
     (Some(r), _) => {
-      r.stop()
+      if was_running {
+        r.stop()
+      }
       r.release()
     }
     (_, Some(lb)) => lb.close()
@@ -678,12 +759,12 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn pu
     (_, Some(lb)) => lb.pull_f32_samples(out, max_frames)
     (Some(r), _) => {
       let ch = self.channel_count
-      let want_samples = max_frames * ch
-      let cap = if want_samples < out.length() {
-        want_samples
-      } else {
-        out.length()
+      if ch <= 0 {
+        return 0
       }
+      let max_f = out.length() / ch
+      let f = if max_frames < max_f { max_frames } else { max_f }
+      let cap = f * ch
       if cap <= 0 {
         return 0
       }
@@ -704,6 +785,9 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn pu
         cap,
         @AndroidMedia.AudioRecord_READ_NON_BLOCKING,
       )
+      if got_samples == -6 || got_samples == -3 {
+        return -1
+      }
       if got_samples <= 0 {
         return 0
       }
@@ -728,7 +812,7 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn av
 ) {
   match self.loopback {
     Some(lb) => lb.available_read_frames()
-    None => if self.running && !self.closed { 256 } else { 0 }
+    None => 0
   }
 }
 
@@ -750,7 +834,7 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn ch
 /// Android `AudioInputDriver` creating live `AudioRecord` or offline loopback capture streams.
 pub struct AndroidAudioInputDriver {
   priv offline : Bool
-  priv streams : Array[AndroidAudioInputStream]
+  priv mut last : AndroidAudioInputStream?
 }
 
 ///|
@@ -758,7 +842,7 @@ pub struct AndroidAudioInputDriver {
 pub fn AndroidAudioInputDriver::new(
   offline~ : Bool = false,
 ) -> AndroidAudioInputDriver {
-  { offline, streams: [], }
+  { offline, last: None, }
 }
 
 ///|
@@ -766,11 +850,7 @@ pub fn AndroidAudioInputDriver::new(
 pub fn AndroidAudioInputDriver::last_stream(
   self : AndroidAudioInputDriver,
 ) -> AndroidAudioInputStream? {
-  if self.streams.is_empty() {
-    None
-  } else {
-    Some(self.streams[self.streams.length() - 1])
-  }
+  self.last
 }
 
 ///|
@@ -803,7 +883,7 @@ pub impl @WebAudio.AudioInputDriver for AndroidAudioInputDriver with fn open_inp
   } else {
     AndroidAudioInputStream::open(sample_rate~, channels~)
   }
-  self.streams.push(s)
+  self.last = Some(s)
   s
 }
 

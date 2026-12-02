@@ -880,6 +880,10 @@ pub fn AudioSessionRegistry::set_node_prop_str(
     Some(s) => s
     None => return -1
   }
+  if node_id < 0 || node_id >= slot.graph.nodes.length() {
+    self.fail("invalid node id \{node_id}")
+    return -1
+  }
   match prop {
     "type" =>
       match slot.graph.nodes[node_id].kind {
@@ -1007,7 +1011,7 @@ pub fn AudioSessionRegistry::set_node_prop_str(
 }
 
 ///|
-/// Get a string node property (`type`, `oversample`, `panningModel`, `distanceModel`).
+/// Get a string node property (`type`, `channelCountMode`, `channelInterpretation`, `oversample`, `panningModel`, `distanceModel`).
 pub fn AudioSessionRegistry::get_node_prop_str(
   self : AudioSessionRegistry,
   ctx_id : Int32,
@@ -1018,6 +1022,10 @@ pub fn AudioSessionRegistry::get_node_prop_str(
     Some(s) => s
     None => return ""
   }
+  if node_id < 0 || node_id >= slot.graph.nodes.length() {
+    self.fail("invalid node id \{node_id}")
+    return ""
+  }
   self.ok()
   match prop {
     "type" =>
@@ -1026,6 +1034,10 @@ pub fn AudioSessionRegistry::get_node_prop_str(
         Biquad(st) => "\{st.filter_type}"
         _ => ""
       }
+    "channelCountMode" =>
+      "\{AudioBackend::node_channel_count_mode(slot.graph, 0, node_id)}"
+    "channelInterpretation" =>
+      "\{AudioBackend::node_channel_interpretation(slot.graph, 0, node_id)}"
     "oversample" =>
       "\{AudioBackend::wave_shaper_get_oversample(slot.graph, 0, node_id)}"
     "panningModel" =>
@@ -1476,6 +1488,76 @@ pub fn AudioSessionRegistry::pump_interleaved_f32_le(
 // ============================================================================
 
 ///|
+priv struct MuteableAudioInputStream {
+  inner : &AudioInputStreamHandle
+  mut muted : Bool
+}
+
+///|
+fn MuteableAudioInputStream::close(self : MuteableAudioInputStream) -> Unit {
+  self.inner.close()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn start(self) {
+  self.inner.start()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn suspend(self) {
+  self.inner.suspend()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn resume_(self) {
+  self.inner.resume_()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn close(self) {
+  self.inner.close()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn pull_f32_samples(
+  self,
+  out,
+  max_frames,
+) {
+  let got = self.inner.pull_f32_samples(out, max_frames)
+  if got > 0 && self.muted {
+    let ch = self.inner.channels()
+    let eff_ch = if ch < 1 { 1 } else { ch }
+    let samples = got * eff_ch
+    let n = if samples < out.length() { samples } else { out.length() }
+    let zero = Float::from_double(0.0)
+    for i = 0; i < n; i = i + 1 {
+      out[i] = zero
+    }
+  }
+  got
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn available_read_frames(
+  self,
+) {
+  self.inner.available_read_frames()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn sample_rate(
+  self,
+) {
+  self.inner.sample_rate()
+}
+
+///|
+impl AudioInputStreamHandle for MuteableAudioInputStream with fn channels(self) {
+  self.inner.channels()
+}
+
+///|
 /// High-level multi-context audio host combining `AudioSessionRegistry` with a
 /// platform `&AudioOutputDriver`, `&AudioCodecDriver`, and `&AudioInputDriver`.
 pub struct AudioHost {
@@ -1485,7 +1567,7 @@ pub struct AudioHost {
   priv input_driver : &AudioInputDriver
   priv streams : Map[Int32, &AudioOutputStreamHandle]
   priv watermarks : Map[Int32, AdaptiveWatermark]
-  priv input_streams : Map[Int32, &AudioInputStreamHandle]
+  priv input_streams : Map[Int32, MuteableAudioInputStream]
   priv mut next_input_id : Int32
   priv live_ctx_ids : Map[Int32, Bool]
   priv mut pump_buf : FixedArray[Float]
@@ -1627,7 +1709,7 @@ pub fn AudioHost::set_target_latency_seconds(
   seconds : Double,
 ) -> Int32 {
   let sr = self.registry.get_sample_rate(ctx_id)
-  if sr <= 0.0 {
+  if !is_finite_d(sr) || sr <= 0.0 {
     return -1
   }
   match self.watermarks.get(ctx_id) {
@@ -1660,6 +1742,12 @@ pub fn AudioHost::set_state(
   if rc < 0 {
     return rc
   }
+  if self.watermarks.get(ctx_id) is Some(wm) {
+    match state_code {
+      0 | 1 => wm.reset()
+      _ => ()
+    }
+  }
   if self.streams.get(ctx_id) is Some(s) {
     match state_code {
       0 => s.suspend() catch { _ => () }
@@ -1667,10 +1755,13 @@ pub fn AudioHost::set_state(
       2 => {
         s.close()
         self.streams.remove(ctx_id)
-        self.live_ctx_ids.remove(ctx_id)
       }
       _ => ()
     }
+  }
+  if state_code == 2 {
+    self.watermarks.remove(ctx_id)
+    self.live_ctx_ids.remove(ctx_id)
   }
   0
 }
@@ -1682,9 +1773,48 @@ pub fn AudioHost::get_state(self : AudioHost, ctx_id : Int32) -> Int32 {
 }
 
 ///|
-/// Query current context time in seconds.
+/// Query current context time in seconds (preferring hardware stream clock when live).
 pub fn AudioHost::get_current_time(self : AudioHost, ctx_id : Int32) -> Double {
+  if self.streams.get(ctx_id) is Some(s) {
+    let hw = s.current_time_seconds()
+    if is_finite_d(hw) && hw > 0.0 {
+      return hw
+    }
+  }
   self.registry.get_current_time(ctx_id)
+}
+
+///|
+/// Query W3C `AudioContext.baseLatency` in seconds (`RENDER_QUANTUM_FRAMES / sample_rate`).
+pub fn AudioHost::get_base_latency(self : AudioHost, ctx_id : Int32) -> Double {
+  let sr = self.registry.get_sample_rate(ctx_id)
+  if !is_finite_d(sr) || sr <= 0.0 {
+    return 0.0
+  }
+  RENDER_QUANTUM_FRAMES.to_double() / sr
+}
+
+///|
+/// Query W3C `AudioContext.outputLatency` in seconds from the active hardware stream
+/// (falling back to the clamped adaptive watermark target when live, or `0.0` when offline/closed).
+pub fn AudioHost::get_output_latency(
+  self : AudioHost,
+  ctx_id : Int32,
+) -> Double {
+  if self.streams.get(ctx_id) is Some(s) {
+    let hw = s.output_latency_seconds()
+    if is_finite_d(hw) && hw > 0.0 {
+      return hw
+    }
+  }
+  let sr = self.registry.get_sample_rate(ctx_id)
+  if !is_finite_d(sr) || sr <= 0.0 {
+    return 0.0
+  }
+  match self.watermarks.get(ctx_id) {
+    Some(wm) => wm.base_target_frames.to_double() / sr
+    None => 0.0
+  }
 }
 
 ///|
@@ -1819,7 +1949,7 @@ pub fn AudioHost::decode_audio_to_buffer(
   audio_bytes : BytesView,
 ) -> Int32 {
   let target_sr = self.registry.get_sample_rate(ctx_id)
-  if target_sr <= 0.0 {
+  if !is_finite_d(target_sr) || target_sr <= 0.0 {
     self.registry.fail("unknown audio context \{ctx_id}")
     return -1
   }
@@ -1847,7 +1977,7 @@ pub fn AudioHost::open_input_stream(
     stream.start()
     let id = self.next_input_id
     self.next_input_id += 1
-    self.input_streams.set(id, stream)
+    self.input_streams.set(id, { inner: stream, muted: false, })
     self.registry.ok()
     id
   } catch {
@@ -1855,6 +1985,38 @@ pub fn AudioHost::open_input_stream(
       self.registry.fail("\{e}")
       -1
     }
+  }
+}
+
+///|
+/// Mute or unmute a previously opened audio capture stream (`MediaStreamTrack.enabled`).
+pub fn AudioHost::set_input_stream_muted(
+  self : AudioHost,
+  input_id : Int32,
+  muted : Bool,
+) -> Int32 {
+  match self.input_streams.get(input_id) {
+    Some(s) => {
+      s.muted = muted
+      self.registry.ok()
+      0
+    }
+    None => {
+      self.registry.fail("unknown audio input stream \{input_id}")
+      -1
+    }
+  }
+}
+
+///|
+/// Query whether an open audio capture stream is currently muted.
+pub fn AudioHost::is_input_stream_muted(
+  self : AudioHost,
+  input_id : Int32,
+) -> Bool {
+  match self.input_streams.get(input_id) {
+    Some(s) => s.muted
+    None => false
   }
 }
 
@@ -2195,7 +2357,7 @@ pub fn AudioHost::pump_running_streams(
         total_frames += wrote
         q += 1
       }
-      wm.record_pushed(cur_buf, pushed)
+      wm.record_pushed(cur_buf, pushed, stream.buffered_frames())
     }
   }
   total_frames

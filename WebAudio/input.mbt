@@ -170,7 +170,7 @@ pub fn LoopbackAudioInputStream::new(
   let ch = if channels < 1 { 1 } else if channels > 8 { 8 } else { channels }
   let cap = if capacity_frames < 256 { 256 } else { capacity_frames }
   {
-    sample_rate_hz: if sample_rate > 0.0 {
+    sample_rate_hz: if is_finite_d(sample_rate) && sample_rate > 0.0 {
       sample_rate
     } else {
       48000.0

@@ -11,7 +11,7 @@ pub const RENDER_QUANTUM_FRAMES : Int32 = 128
 ///|
 /// Return the `opraying/webaudio` module version string.
 pub fn version() -> String {
-  "0.4.0"
+  "0.4.1"
 }
 
 ///|
@@ -378,7 +378,7 @@ pub(open) trait AudioNode {
 
 ///|
 fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
-  if v < lo {
+  if v.is_nan() || v < lo {
     lo
   } else if v > hi {
     hi

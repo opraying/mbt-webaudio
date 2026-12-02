@@ -485,12 +485,26 @@ pub fn BaseAudioContext::create_media_stream_source(
   stream : &AudioInputStreamHandle,
 ) -> MediaStreamAudioSourceNode raise AudioError {
   let id = self.backend.create_media_stream_source(self.ctx_id, stream)
+  let raw_sr = stream.sample_rate()
+  let input_sample_rate = if is_finite_d(raw_sr) && raw_sr > 0.0 {
+    raw_sr
+  } else {
+    self.sample_rate()
+  }
+  let raw_ch = stream.channels()
+  let input_channels = if raw_ch < 1 {
+    1
+  } else if raw_ch > 32 {
+    32
+  } else {
+    raw_ch
+  }
   {
     backend: self.backend,
     ctx_id: self.ctx_id,
     id,
-    input_sample_rate: stream.sample_rate(),
-    input_channels: stream.channels(),
+    input_sample_rate,
+    input_channels,
   }
 }
 

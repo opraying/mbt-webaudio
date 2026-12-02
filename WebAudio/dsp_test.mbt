@@ -273,3 +273,128 @@ test "WebAudio: WAV encode/decode roundtrip and AudioBuffer resample" {
   assert_true(resampled.length() > 256)
   assert_true(max_abs_f32(resampled.get_channel_data(0)) > 0.4)
 }
+
+///|
+test "WebAudio: DSP edge cases (negative rate intro, huge detune, WAV 0x7FFFFFFF, strict MP3 sniff, short resample)" {
+  // 1. Crafted WAV with chunk_size = 0x7FFFFFFF must fail cleanly without Int32 wrap panic
+  let bad_wav = Bytes::from_array([
+    b'R', b'I', b'F', b'F', 44, 0, 0, 0, b'W', b'A', b'V', b'E', b'J', b'U', b'N',
+    b'K', 0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ])
+  let wav_err = try {
+    ignore(@WebAudio.decode_wav_bytes(bad_wav[:]))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(wav_err)
+
+  // 2. Strict MP3 sync sniff rejects reserved MPEG version/layer (0xFF 0xE8)
+  let bogus_sync = Bytes::from_array([0xFF, 0xE8, 0x90, 0x00])
+  assert_eq(@WebAudio.sniff_audio_format(bogus_sync[:]), "unknown")
+  let valid_mp3 = Bytes::from_array([0xFF, 0xFB, 0x90, 0x00])
+  assert_eq(@WebAudio.sniff_audio_format(valid_mp3[:]), "mp3")
+
+  // 3. Short buffer resample preserves exact rate ratio (24k -> 48k steps by 0.5, not 1/3)
+  let short_buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=4,
+    sample_rate=24000.0,
+  )
+  let sc = short_buf.get_channel_data(0)
+  sc[0] = 0.0F
+  sc[1] = 1.0F
+  sc[2] = 2.0F
+  sc[3] = 3.0F
+  let up = short_buf.resample(48000.0)
+  assert_eq(up.length(), 8)
+  // Frame 2 at 48kHz corresponds to pos = 1.0 in 24kHz -> value 1.0 (not 0.857)
+  assert_true((up.get_channel_data(0)[2].to_double() - 1.0).abs() < 0.01)
+
+  // 4. BufferSource: negative playbackRate in pre-loop intro must not panic OOB
+  let g1 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=128,
+    sample_rate=48000.0,
+  )
+  let b1 = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=256,
+    sample_rate=48000.0,
+  )
+  let b1c = b1.get_channel_data(0)
+  for i = 0; i < 256; i = i + 1 {
+    b1c[i] = Float::from_double(if i < 100 { 0.25 } else { 0.75 })
+  }
+  let s1 = g1.create_buffer_source()
+  s1.set_buffer(Some(b1))
+  s1.set_loop(true)
+  s1.set_loop_start(100.0 / 48000.0)
+  s1.set_loop_end(200.0 / 48000.0)
+  s1.playback_rate().set_value(-1.5)
+  s1.connect(g1.destination())
+  s1.start(offset=10.0 / 48000.0)
+  let out1 = g1.start_rendering_sync()
+  assert_true(out1.get_channel_data(0)[0].to_double().abs() <= 1.0)
+
+  // 5. BufferSource: huge detune must not infinite-loop in loop wrap
+  let g2 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=128,
+    sample_rate=48000.0,
+  )
+  let s2 = g2.create_buffer_source()
+  s2.set_buffer(Some(b1))
+  s2.set_loop(true)
+  s2.set_loop_start(0.0)
+  s2.set_loop_end(100.0 / 48000.0)
+  s2.detune().set_value(1.0e7)
+  s2.connect(g2.destination())
+  s2.start()
+  let out2 = g2.start_rendering_sync()
+  assert_true(!out2.get_channel_data(0)[0].to_double().is_nan())
+
+  // 6. BufferSource: pre-loop fractional playback must not mix loop body samples into intro
+  let g3 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=128,
+    sample_rate=48000.0,
+  )
+  let s3 = g3.create_buffer_source()
+  s3.set_buffer(Some(b1))
+  s3.set_loop(true)
+  s3.set_loop_start(100.0 / 48000.0)
+  s3.set_loop_end(200.0 / 48000.0)
+  s3.playback_rate().set_value(0.5)
+  s3.connect(g3.destination())
+  s3.start(offset=2.0 / 48000.0)
+  let out3 = g3.start_rendering_sync()
+  // First 20 samples are deep in intro (constant 0.25), must stay 0.25 (not pulled from 0.75 loop region)
+  assert_true((out3.get_channel_data(0)[5].to_double() - 0.25).abs() < 1.0e-4)
+
+  // 7. BufferSource: W3C loopStart >= loopEnd falls back to full buffer loop
+  let g4 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=128,
+    sample_rate=48000.0,
+  )
+  let s4 = g4.create_buffer_source()
+  let short_loop = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=16,
+    sample_rate=48000.0,
+  )
+  let slc = short_loop.get_channel_data(0)
+  for i = 0; i < 16; i = i + 1 {
+    slc[i] = 0.5F
+  }
+  s4.set_buffer(Some(short_loop))
+  s4.set_loop(true)
+  s4.set_loop_start(10.0 / 48000.0)
+  s4.set_loop_end(5.0 / 48000.0)
+  s4.connect(g4.destination())
+  s4.start()
+  let out4 = g4.start_rendering_sync()
+  assert_true((out4.get_channel_data(0)[64].to_double() - 0.5).abs() < 1.0e-4)
+}

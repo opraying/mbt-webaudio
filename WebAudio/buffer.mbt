@@ -136,7 +136,10 @@ pub fn sniff_audio_format(data : BytesView) -> String {
     if (b1 & 0xF6) == 0xF0 {
       return "aac"
     }
-    if (b1 & 0xE0) == 0xE0 {
+    if (b1 & 0xE0) == 0xE0 &&
+      (b1 & 0x18) != 0x08 &&
+      (b1 & 0x06) != 0x00 &&
+      (n < 3 || (data[2].to_int() & 0xF0) != 0xF0) {
       return "mp3"
     }
   }
@@ -245,7 +248,7 @@ pub fn AudioBuffer::to_interleaved_f32(self : AudioBuffer) -> FixedArray[Float] 
 }
 
 ///|
-/// Linearly resample `self` to `target_sample_rate` (returns a copy if unchanged).
+/// Resample `self` to `target_sample_rate` using 4-tap Hermite cubic interpolation (returns a copy if unchanged).
 pub fn AudioBuffer::resample(
   self : AudioBuffer,
   target_sample_rate : Double,
@@ -271,21 +274,30 @@ pub fn AudioBuffer::resample(
     sample_rate=target_sample_rate,
   )
   let src_max = self.frame_count - 1
+  let src_max_d = src_max.to_double()
+  let step = self.sample_rate_hz / target_sample_rate
   for c = 0; c < ch; c = c + 1 {
     let src = self.channels[c]
     let dst = out.channels[c]
     for i = 0; i < target_len; i = i + 1 {
-      let pos = if target_len <= 1 {
-        0.0
-      } else {
-        i.to_double() * src_max.to_double() / (target_len - 1).to_double()
-      }
+      let pos = clamp_d(i.to_double() * step, 0.0, src_max_d)
       let i0 = pos.floor().to_int()
-      let i1 = if i0 + 1 <= src_max { i0 + 1 } else { src_max }
       let frac = pos - i0.to_double()
-      let s0 = src[i0].to_double()
-      let s1 = src[i1].to_double()
-      dst[i] = Float::from_double(s0 + (s1 - s0) * frac)
+      if frac == 0.0 || src_max <= 0 {
+        dst[i] = src[i0]
+      } else {
+        let im1 = if i0 > 0 { i0 - 1 } else { 0 }
+        let i1 = if i0 + 1 <= src_max { i0 + 1 } else { src_max }
+        let i2 = if i0 + 2 <= src_max { i0 + 2 } else { src_max }
+        let ym1 = src[im1].to_double()
+        let y0 = src[i0].to_double()
+        let y1 = src[i1].to_double()
+        let y2 = src[i2].to_double()
+        let c1 = 0.5 * (y1 - ym1)
+        let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
+        let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
+        dst[i] = Float::from_double(((c3 * frac + c2) * frac + c1) * frac + y0)
+      }
     }
   }
   out
@@ -361,6 +373,9 @@ pub fn decode_wav_bytes(data : BytesView) -> AudioBuffer raise AudioError {
       data_off = body
       data_len = clamped
       has_data = true
+    }
+    if chunk_size >= avail {
+      break
     }
     let padded = if (chunk_size & 1) == 1 { chunk_size + 1 } else { chunk_size }
     if padded > avail {

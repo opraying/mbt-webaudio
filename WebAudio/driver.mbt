@@ -417,9 +417,27 @@ pub impl AudioOutputDriver for CaptureAudioOutputDriver with fn open_stream(
 ///|
 priv struct AdaptiveWatermark {
   mut base_target_frames : Int32
+  mut max_target_frames : Int32
   mut dyn_target_frames : Int32
   mut prev_buffered : Int32
   mut has_prev : Bool
+}
+
+///|
+fn watermark_max_frames_for(sample_rate : Double) -> Int32 {
+  let sr = if is_finite_d(sample_rate) && sample_rate > 0.0 {
+    sample_rate
+  } else {
+    48000.0
+  }
+  let raw = (sr * 0.500).round().to_int()
+  if raw < RENDER_QUANTUM_FRAMES * 4 {
+    RENDER_QUANTUM_FRAMES * 4
+  } else if raw > 192000 {
+    192000
+  } else {
+    raw
+  }
 }
 
 ///|
@@ -428,8 +446,14 @@ fn AdaptiveWatermark::new(
   target_sec : Double,
 ) -> AdaptiveWatermark {
   let base = watermark_frames_for(sample_rate, target_sec)
+  let max_f = watermark_max_frames_for(sample_rate)
   {
     base_target_frames: base,
+    max_target_frames: if max_f > base {
+      max_f
+    } else {
+      base
+    },
     dyn_target_frames: base,
     prev_buffered: 0,
     has_prev: false,
@@ -438,7 +462,11 @@ fn AdaptiveWatermark::new(
 
 ///|
 fn watermark_frames_for(sample_rate : Double, target_sec : Double) -> Int32 {
-  let sr = if sample_rate > 0.0 { sample_rate } else { 48000.0 }
+  let sr = if is_finite_d(sample_rate) && sample_rate > 0.0 {
+    sample_rate
+  } else {
+    48000.0
+  }
   let sec = clamp_d(
     if is_finite_d(target_sec) {
       target_sec
@@ -448,11 +476,12 @@ fn watermark_frames_for(sample_rate : Double, target_sec : Double) -> Int32 {
     0.010,
     0.500,
   )
+  let max_f = watermark_max_frames_for(sr)
   let raw = (sr * sec).round().to_int()
   if raw < RENDER_QUANTUM_FRAMES * 2 {
     RENDER_QUANTUM_FRAMES * 2
-  } else if raw > 24576 {
-    24576
+  } else if raw > max_f {
+    max_f
   } else {
     raw
   }
@@ -465,10 +494,17 @@ fn AdaptiveWatermark::set_target_seconds(
   target_sec : Double,
 ) -> Unit {
   let base = watermark_frames_for(sample_rate, target_sec)
+  let max_f = watermark_max_frames_for(sample_rate)
   self.base_target_frames = base
-  if self.dyn_target_frames < base {
-    self.dyn_target_frames = base
-  }
+  self.max_target_frames = if max_f > base { max_f } else { base }
+  self.dyn_target_frames = base
+}
+
+///|
+fn AdaptiveWatermark::reset(self : AdaptiveWatermark) -> Unit {
+  self.has_prev = false
+  self.prev_buffered = 0
+  self.dyn_target_frames = self.base_target_frames
 }
 
 ///|
@@ -481,18 +517,24 @@ fn AdaptiveWatermark::compute_quanta(
   if max_quanta <= 0 || avail_write < RENDER_QUANTUM_FRAMES {
     return 0
   }
+  let cur = if cur_buffered < 0 { 0 } else { cur_buffered }
   if self.has_prev {
-    let drained = if self.prev_buffered > cur_buffered {
-      self.prev_buffered - cur_buffered
+    let drained = if self.prev_buffered > cur {
+      self.prev_buffered - cur
     } else {
       0
     }
     let spike_threshold = self.base_target_frames / 2
     if drained > spike_threshold ||
-      (cur_buffered <= RENDER_QUANTUM_FRAMES * 2 && drained > 0) {
-      let mut expanded = drained * 2 + 512
-      if expanded > 24576 {
-        expanded = 24576
+      (cur <= RENDER_QUANTUM_FRAMES * 2 && drained > 0) {
+      let capped_drained = if drained > self.max_target_frames {
+        self.max_target_frames
+      } else {
+        drained
+      }
+      let mut expanded = capped_drained * 2 + 512
+      if expanded > self.max_target_frames {
+        expanded = self.max_target_frames
       }
       if expanded > self.dyn_target_frames {
         self.dyn_target_frames = expanded
@@ -506,9 +548,9 @@ fn AdaptiveWatermark::compute_quanta(
       }
     }
   }
-  let deficit = self.dyn_target_frames - cur_buffered
+  let deficit = self.dyn_target_frames - cur
   if deficit <= 0 {
-    self.prev_buffered = cur_buffered
+    self.prev_buffered = cur
     self.has_prev = true
     return 0
   }
@@ -527,8 +569,19 @@ fn AdaptiveWatermark::record_pushed(
   self : AdaptiveWatermark,
   cur_buffered : Int32,
   pushed_frames : Int32,
+  post_buffered : Int32,
 ) -> Unit {
-  self.prev_buffered = cur_buffered + pushed_frames
+  let cur = if cur_buffered < 0 { 0 } else { cur_buffered }
+  let post = if post_buffered < 0 { 0 } else { post_buffered }
+  if pushed_frames > 0 && cur == 0 && post == 0 {
+    // Stateless stream (e.g. Null/Capture): buffered_frames() always returns 0.
+    // Do not arm drain tracking or expand dynamic watermark.
+    self.has_prev = false
+    self.prev_buffered = 0
+    self.dyn_target_frames = self.base_target_frames
+    return
+  }
+  self.prev_buffered = if post > 0 { post } else { cur + pushed_frames }
   self.has_prev = true
 }
 
@@ -855,7 +908,7 @@ fn SoftwareAudioBackend::pump_slot(
         q += 1
       }
       if use_watermark {
-        slot.watermark.record_pushed(cur_buf, total)
+        slot.watermark.record_pushed(cur_buf, total, st.buffered_frames())
       }
     }
     None =>
@@ -942,12 +995,14 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_set_state_cb(
   try {
     match target {
       Running => {
+        slot.watermark.reset()
         slot.graph.resume_ctx()
         if slot.stream is Some(st) {
           st.resume_()
         }
       }
       Suspended => {
+        slot.watermark.reset()
         slot.graph.suspend_ctx()
         if slot.stream is Some(st) {
           st.suspend()

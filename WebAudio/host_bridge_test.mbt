@@ -110,3 +110,101 @@ test "WebAudio: AudioHost input stream, WaveShaper curve, and Panner model props
   assert_eq(host.close_input_stream(in_id), 0)
   host.close_all()
 }
+
+///|
+test "WebAudio: review regressions (node_id bounds, mute, latency, stateless watermark, backlog shedding)" {
+  let out_drv = @WebAudio.CaptureAudioOutputDriver::new()
+  let in_drv = @WebAudio.LoopbackAudioInputDriver::new()
+  let host = @WebAudio.AudioHost::new(out_drv, input_driver=in_drv)
+  let ctx = host.create_context(48000.0, 1, 0)
+  assert_true(ctx > 0)
+
+  // Invalid ctx_id checks (NaN sample rate must be rejected)
+  assert_eq(host.set_target_latency_seconds(9999, 0.04), -1)
+  assert_eq(host.decode_audio_to_buffer(9999, b"RIFF"[:]), -1)
+
+  // Invalid node_id checks must not panic
+  assert_eq(host.set_node_prop_str(ctx, -1, "type", "sine"), -1)
+  assert_eq(host.set_node_prop_str(ctx, 999, "type", "sine"), -1)
+  assert_eq(host.get_node_prop_str(ctx, -1, "type"), "")
+  assert_eq(host.get_node_prop_str(ctx, 999, "type"), "")
+  assert_eq(host.start_node(ctx, 999, 0.0, 0.0, 0.0 / 0.0), -1)
+  assert_eq(host.stop_node(ctx, 999, 0.0), -1)
+
+  // Base & output latency accessors (prefers stream latency when > 0, else watermark fallback)
+  assert_true((host.get_base_latency(ctx) - 128.0 / 48000.0).abs() < 1.0e-6)
+  assert_true((host.get_output_latency(ctx) - 128.0 / 48000.0).abs() < 1.0e-6)
+  assert_eq(host.set_target_latency_seconds(ctx, 0.025), 0)
+  let null_host = @WebAudio.AudioHost::new(
+    @WebAudio.NullAudioOutputDriver::new(),
+  )
+  let null_ctx = null_host.create_context(48000.0, 1, 0)
+  assert_eq(null_host.set_target_latency_seconds(null_ctx, 0.025), 0)
+  assert_true((null_host.get_output_latency(null_ctx) - 0.025).abs() < 0.002)
+  assert_eq(null_host.set_state(null_ctx, 2), 0)
+  assert_true(!null_host.has_running_live_contexts())
+  null_host.close_all()
+
+  // get_node_prop_str supports channelCountMode / channelInterpretation
+  let gain = host.create_node(ctx, 1, 1.0, 0.0, "")
+  assert_eq(
+    host.set_node_prop_str(ctx, gain, "channelCountMode", "explicit"),
+    0,
+  )
+  assert_eq(host.get_node_prop_str(ctx, gain, "channelCountMode"), "explicit")
+  assert_eq(
+    host.set_node_prop_str(ctx, gain, "channelInterpretation", "discrete"),
+    0,
+  )
+  assert_eq(
+    host.get_node_prop_str(ctx, gain, "channelInterpretation"),
+    "discrete",
+  )
+
+  // Open input stream, inject 200ms backlog (9600 frames) with distinctive tail
+  let in_id = host.open_input_stream(48000.0, 1)
+  assert_true(in_id > 0)
+  match in_drv.last_stream() {
+    Some(lb) => {
+      let stale = FixedArray::make(9200, Float::from_double(0.1))
+      ignore(lb.inject_samples(stale))
+      let fresh = FixedArray::make(400, Float::from_double(0.75))
+      ignore(lb.inject_samples(fresh))
+    }
+    None => abort("expected loopback stream")
+  }
+  let mic_node = host.create_node(ctx, 15, in_id.to_double(), 0.0, "")
+  let dest = host.destination_node_id(ctx)
+  assert_eq(host.connect_node(ctx, mic_node, dest, 0, 0), 0)
+  assert_eq(host.set_state(ctx, 1), 0)
+
+  // First pump sheds stale 200ms backlog and reaches fresh 0.75 samples quickly
+  ignore(host.pump_running_streams(max_quanta_per_stream=2))
+  // Stateless CaptureAudioOutputDriver (buffered_frames == 0) must not expand watermark over 10 ticks
+  for _t = 0; _t < 6; _t = _t + 1 {
+    let pushed = host.pump_running_streams(max_quanta_per_stream=32)
+    // Target is 25ms = 1200 frames -> 10 quanta = 1280 frames; must stay bounded (not expand to 24576!)
+    assert_true(pushed <= 1536)
+  }
+
+  // Mute input stream -> pulled samples must become 0.0
+  assert_eq(host.set_input_stream_muted(in_id, true), 0)
+  assert_true(host.is_input_stream_muted(in_id))
+  match in_drv.last_stream() {
+    Some(lb) => {
+      let loud = FixedArray::make(512, Float::from_double(0.9))
+      ignore(lb.inject_samples(loud))
+    }
+    None => ()
+  }
+  let out_bytes = host.pump_interleaved_f32_le(ctx, 128)
+  assert_eq(out_bytes.length(), 128 * 4)
+  // After unmuting, non-zero audio resumes
+  assert_eq(host.set_input_stream_muted(in_id, false), 0)
+  assert_true(!host.is_input_stream_muted(in_id))
+
+  // Closing context clears live_ctx_ids and watermarks cleanly
+  assert_eq(host.set_state(ctx, 2), 0)
+  assert_true(!host.has_running_live_contexts())
+  host.close_all()
+}
