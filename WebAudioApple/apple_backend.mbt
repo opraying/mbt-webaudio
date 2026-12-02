@@ -269,6 +269,13 @@ pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn availabl
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn buffered_frames(
+  self,
+) {
+  self.buffered_frames()
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn current_time_seconds(
   self,
 ) {
@@ -363,9 +370,403 @@ pub impl @WebAudio.AudioOutputDriver for AppleAudioDriver with fn open_stream(
 }
 
 ///|
-/// Apple W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with `AppleAudioDriver`.
+let apple_temp_seq : Ref[Int32] = { val: 0, }
+
+///|
+/// Apple `AVFoundation` (`AVAudioFile`) multi-format audio codec driver
+/// decoding WAV, MP3, AAC, M4A, FLAC, AIFF, CAF, and ALAC into planar float32 `AudioBuffer`.
+pub struct AppleAudioCodec {}
+
+///|
+/// Create an `AppleAudioCodec`.
+pub fn AppleAudioCodec::new() -> AppleAudioCodec {
+  AppleAudioCodec::{ }
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn codec_backend_name(
+  _self,
+) {
+  "apple-avfoundation"
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_bytes(
+  _self,
+  data,
+) {
+  let fmt_tag = @WebAudio.sniff_audio_format(data)
+  if fmt_tag == "wav" {
+    return @WebAudio.decode_wav_bytes(data)
+  }
+  if data.length() == 0 {
+    raise @WebAudio.AudioError::EncodingError("empty audio data")
+  }
+  let ext = if fmt_tag == "unknown" { "dat" } else { fmt_tag }
+  apple_temp_seq.val += 1
+  let seq = apple_temp_seq.val
+  let tmp_dir = @Foundation.ns_temporary_directory()
+  let path = "\{tmp_dir}mbt-webaudio-dec-\{seq}.\{ext}"
+  let owned = data.to_owned()
+  let ns_data = @Foundation.NSData::data_with_bytes(
+    owned,
+    length=owned.length().to_uint64(),
+  )
+  if !ns_data.write_to_file(path, atomically=true) {
+    raise @WebAudio.AudioError::EncodingError(
+      "WebAudioApple failed to stage temporary audio file",
+    )
+  }
+  defer (@Foundation.NSFileManager::default_manager().remove_item_at_path(path) catch {
+    _ => ()
+  })
+  let url = @Foundation.NSURL::file_url_with_path(path)
+  let file = @AVFAudio.AVAudioFile::alloc().init_for_reading(url) catch {
+    err =>
+      raise @WebAudio.AudioError::EncodingError(
+        "AVAudioFile decode failed: \{err}",
+      )
+  }
+  let proc_fmt = file.processing_format()
+  let sr = proc_fmt.sample_rate()
+  let ch = proc_fmt.channel_count().reinterpret_as_int()
+  let total_i64 = file.length()
+  if ch < 1 || ch > 32 || sr <= 0.0 || total_i64 <= 0L {
+    raise @WebAudio.AudioError::EncodingError(
+      "AVAudioFile reported invalid audio format",
+    )
+  }
+  let total_frames = total_i64.to_int()
+  let chunk_cap : UInt32 = if total_frames < 16384 {
+    total_frames.reinterpret_as_uint()
+  } else {
+    16384U
+  }
+  let pcm_buf = match
+    @AVFAudio.AVAudioPCMBuffer::alloc().init_with_pcm_format(
+      proc_fmt,
+      frame_capacity=chunk_cap,
+    ) {
+    Some(b) => b
+    None =>
+      raise @WebAudio.AudioError::EncodingError(
+        "Failed to allocate AVAudioPCMBuffer",
+      )
+  }
+  let out = @WebAudio.AudioBuffer::new(
+    number_of_channels=ch,
+    length=total_frames,
+    sample_rate=sr,
+  )
+  let planes : Array[FixedArray[Float]] = []
+  for c = 0; c < ch; c = c + 1 {
+    planes.push(out.get_channel_data(c))
+  }
+  let mut written = 0
+  while written < total_frames {
+    let rem = total_frames - written
+    let req = if rem < chunk_cap.reinterpret_as_int() {
+      rem.reinterpret_as_uint()
+    } else {
+      chunk_cap
+    }
+    file.read_into_buffer_frame_count(pcm_buf, req) catch {
+      _ => break
+    }
+    let got = pcm_buf.frame_length().reinterpret_as_int()
+    if got <= 0 {
+      break
+    }
+    let ch_ptrs = pcm_buf.float_channel_data()
+    let copy_n = if written + got > total_frames {
+      total_frames - written
+    } else {
+      got
+    }
+    for c = 0; c < ch; c = c + 1 {
+      let cptr = ch_ptrs.read_ptr((c * 8).to_int64())
+      let dst = planes[c]
+      for f = 0; f < copy_n; f = f + 1 {
+        dst[written + f] = cptr.read_f32(offset=(f * 4).to_int64())
+      }
+    }
+    written += copy_n
+  }
+  if written <= 0 {
+    raise @WebAudio.AudioError::EncodingError(
+      "AVAudioFile decoded zero audio frames",
+    )
+  }
+  if written == total_frames {
+    out
+  } else {
+    let trimmed = @WebAudio.AudioBuffer::new(
+      number_of_channels=ch,
+      length=written,
+      sample_rate=sr,
+    )
+    for c = 0; c < ch; c = c + 1 {
+      let src = planes[c]
+      let dst = trimmed.get_channel_data(c)
+      for f = 0; f < written; f = f + 1 {
+        dst[f] = src[f]
+      }
+    }
+    trimmed
+  }
+}
+
+///|
+pub extend AppleAudioCodec with @WebAudio.AudioCodecDriver::{
+  codec_backend_name,
+  decode_audio_bytes,
+}
+
+///|
+/// Apple `AVAudioEngine` microphone capture stream (with deterministic offline
+/// loopback mode for headless CI/testing).
+pub struct AppleAudioInputStream {
+  priv ring : @WebAudio.LoopbackAudioInputStream
+  priv engine : @AVFAudio.AVAudioEngine?
+  priv mut tap_installed : Bool
+  priv mut closed : Bool
+}
+
+///|
+/// Open a live macOS/iOS microphone capture stream via `AVAudioEngine::input_node`.
+pub fn AppleAudioInputStream::open(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+) -> AppleAudioInputStream raise @WebAudio.AudioError {
+  if sample_rate <= 0.0 || channels < 1 || channels > 32 {
+    raise @WebAudio.AudioError::NotSupported(
+      "invalid AppleAudioInputStream format",
+    )
+  }
+  let engine = @AVFAudio.AVAudioEngine::new()
+  let input_node = engine.input_node().as_avaudionode()
+  let hw_fmt = input_node.input_format_for_bus(0UL)
+  let hw_sr = hw_fmt.sample_rate()
+  let hw_ch = hw_fmt.channel_count().reinterpret_as_int()
+  let eff_sr = if hw_sr > 0.0 { hw_sr } else { sample_rate }
+  let eff_ch = if hw_ch > 0 {
+    hw_ch
+  } else if channels > 0 {
+    channels
+  } else {
+    1
+  }
+  let ring = @WebAudio.LoopbackAudioInputStream::new(
+    sample_rate=eff_sr,
+    channels=eff_ch,
+    capacity_frames=32768,
+  )
+  input_node.install_tap_on_bus(0UL, buffer_size=1024U, format=Some(hw_fmt), block=fn(
+    pcm_buf,
+    _when,
+  ) {
+    let n = pcm_buf.frame_length().reinterpret_as_int()
+    if n <= 0 {
+      return
+    }
+    let ch_ptrs = pcm_buf.float_channel_data()
+    let interleaved = FixedArray::make(n * eff_ch, Float::from_double(0.0))
+    for c = 0; c < eff_ch; c = c + 1 {
+      let cptr = ch_ptrs.read_ptr((c * 8).to_int64())
+      for f = 0; f < n; f = f + 1 {
+        interleaved[f * eff_ch + c] = cptr.read_f32(offset=(f * 4).to_int64())
+      }
+    }
+    ignore(ring.inject_samples(interleaved, frame_count=n))
+  })
+  { ring, engine: Some(engine), tap_installed: true, closed: false, }
+}
+
+///|
+/// Open a deterministic offline `AppleAudioInputStream` backed by a loopback ring.
+pub fn AppleAudioInputStream::open_offline(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+) -> AppleAudioInputStream {
+  let ring = @WebAudio.LoopbackAudioInputStream::new(
+    sample_rate~,
+    channels~,
+    capacity_frames=32768,
+  )
+  { ring, engine: None, tap_installed: false, closed: false, }
+}
+
+///|
+/// Inject interleaved float32 samples into an offline `AppleAudioInputStream`.
+pub fn AppleAudioInputStream::inject_offline_samples(
+  self : AppleAudioInputStream,
+  samples : FixedArray[Float],
+  frame_count~ : Int32 = -1,
+) -> Int32 {
+  self.ring.inject_samples(samples, frame_count~)
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn start(
+  self,
+) {
+  if self.closed {
+    raise @WebAudio.AudioError::InvalidState("AppleAudioInputStream is closed")
+  }
+  self.ring.start()
+  if self.engine is Some(eng) {
+    eng.start() catch {
+      err =>
+        raise @WebAudio.AudioError::InvalidState(
+          "AVAudioEngine start failed: \{err}",
+        )
+    }
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn suspend(
+  self,
+) {
+  if self.closed {
+    raise @WebAudio.AudioError::InvalidState("AppleAudioInputStream is closed")
+  }
+  self.ring.suspend()
+  if self.engine is Some(eng) {
+    eng.pause()
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn resume_(
+  self,
+) {
+  @WebAudio.AudioInputStreamHandle::start(self)
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn close(
+  self,
+) {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  if self.engine is Some(eng) {
+    if self.tap_installed {
+      eng.input_node().as_avaudionode().remove_tap_on_bus(0UL)
+      self.tap_installed = false
+    }
+    eng.stop()
+  }
+  self.ring.close()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn pull_f32_samples(
+  self,
+  out,
+  max_frames,
+) {
+  self.ring.pull_f32_samples(out, max_frames)
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn available_read_frames(
+  self,
+) {
+  self.ring.available_read_frames()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn sample_rate(
+  self,
+) {
+  self.ring.sample_rate()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn channels(
+  self,
+) {
+  self.ring.channels()
+}
+
+///|
+/// Apple `AudioInputDriver` opening live `AVAudioEngine` or offline loopback capture streams.
+pub struct AppleAudioInputDriver {
+  priv offline : Bool
+  priv streams : Array[AppleAudioInputStream]
+}
+
+///|
+/// Create an `AppleAudioInputDriver`.
+pub fn AppleAudioInputDriver::new(
+  offline~ : Bool = false,
+) -> AppleAudioInputDriver {
+  { offline, streams: [], }
+}
+
+///|
+/// Return the most recently opened `AppleAudioInputStream`, if any.
+pub fn AppleAudioInputDriver::last_stream(
+  self : AppleAudioInputDriver,
+) -> AppleAudioInputStream? {
+  if self.streams.is_empty() {
+    None
+  } else {
+    Some(self.streams[self.streams.length() - 1])
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for AppleAudioInputDriver with fn is_input_supported(
+  _self,
+) {
+  true
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for AppleAudioInputDriver with fn input_backend_name(
+  self,
+) {
+  if self.offline {
+    "avfoundation-offline"
+  } else {
+    "avfoundation"
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for AppleAudioInputDriver with fn open_input_stream(
+  self,
+  sample_rate,
+  channels,
+  _frames_per_buffer,
+) {
+  let s = if self.offline {
+    AppleAudioInputStream::open_offline(sample_rate~, channels~)
+  } else {
+    AppleAudioInputStream::open(sample_rate~, channels~)
+  }
+  self.streams.push(s)
+  s
+}
+
+///|
+pub extend AppleAudioInputDriver with @WebAudio.AudioInputDriver::{
+  is_input_supported,
+  input_backend_name,
+  open_input_stream,
+}
+
+///|
+/// Apple W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with
+/// `AppleAudioDriver`, `AppleAudioCodec`, and `AppleAudioInputDriver`.
 pub struct AppleAudioBackend {
   priv driver : AppleAudioDriver
+  priv codec : AppleAudioCodec
+  priv input_driver : AppleAudioInputDriver
   priv inner : @WebAudio.SoftwareAudioBackend
 }
 
@@ -376,8 +777,24 @@ pub fn AppleAudioBackend::new(
   allow_offline_fallback~ : Bool = false,
 ) -> AppleAudioBackend {
   let driver = AppleAudioDriver::new(offline~, allow_offline_fallback~)
-  let inner = @WebAudio.SoftwareAudioBackend::new(driver)
-  { driver, inner, }
+  let codec = AppleAudioCodec::new()
+  let input_driver = AppleAudioInputDriver::new(offline~)
+  let inner = @WebAudio.SoftwareAudioBackend::new(driver, codec~, input_driver~)
+  { driver, codec, input_driver, inner, }
+}
+
+///|
+/// Return the underlying `AppleAudioCodec`.
+pub fn AppleAudioBackend::codec(self : AppleAudioBackend) -> AppleAudioCodec {
+  self.codec
+}
+
+///|
+/// Return the underlying `AppleAudioInputDriver`.
+pub fn AppleAudioBackend::input_driver(
+  self : AppleAudioBackend,
+) -> AppleAudioInputDriver {
+  self.input_driver
 }
 
 ///|
@@ -426,5 +843,11 @@ pub fn default_audio_context(
   offline~ : Bool = false,
 ) -> @WebAudio.AudioContext raise @WebAudio.AudioError {
   let driver = AppleAudioDriver::new(offline~)
-  @WebAudio.AudioContext::new(sample_rate~, channels~, driver~)
+  @WebAudio.AudioContext::new(
+    sample_rate~,
+    channels~,
+    driver~,
+    codec=AppleAudioCodec::new(),
+    input_driver=AppleAudioInputDriver::new(offline~),
+  )
 }

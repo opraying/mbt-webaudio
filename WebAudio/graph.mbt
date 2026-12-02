@@ -31,6 +31,7 @@ priv enum NodeKind {
   Analyser(AnalyserState)
   Splitter(SplitterState)
   Merger(MergerState)
+  MediaStreamSource(MediaStreamSourceState)
 }
 
 ///|
@@ -375,6 +376,7 @@ fn AudioGraph::pull_node(
     Osc(st) => self.process_osc(node_id, node, st)
     Constant(st) => self.process_constant_source(node_id, node, st)
     BufferSource(st) => self.process_buffer_source(node_id, node, st)
+    MediaStreamSource(st) => self.process_media_stream_source(node, st)
     Merger(st) => self.process_merger(node, st)
     _ => {
       // Zero-allocation input mixing for single-input processing nodes
@@ -983,6 +985,22 @@ pub fn AudioGraph::create_channel_merger(
 }
 
 ///|
+/// Create a `MediaStreamAudioSourceNode` pulling captured PCM from `stream`.
+pub fn AudioGraph::create_media_stream_source(
+  self : AudioGraph,
+  stream : &AudioInputStreamHandle,
+) -> MediaStreamAudioSourceNode raise AudioError {
+  let id = AudioBackend::create_media_stream_source(self, 0, stream)
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    input_sample_rate: stream.sample_rate(),
+    input_channels: stream.channels(),
+  }
+}
+
+///|
 /// Connect source node `src` to destination node `dst`.
 pub fn[S : AudioNode, D : AudioNode] AudioGraph::connect(
   self : AudioGraph,
@@ -1199,6 +1217,34 @@ pub impl AudioBackend for AudioGraph with fn context_pump(
     }
   }
   frames
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_pump_adaptive(
+  self,
+  ctx_id,
+  max_quanta,
+) {
+  AudioBackend::context_pump(self, ctx_id, max_quanta)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_set_latency_hint(
+  _self,
+  _ctx_id,
+  _hint,
+) {
+  ()
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_decode_audio_data_sync(
+  self,
+  _ctx_id,
+  data,
+) {
+  let decoded = decode_wav_bytes(data)
+  decoded.resample(self.sample_rate)
 }
 
 ///|
@@ -1616,6 +1662,36 @@ pub impl AudioBackend for AudioGraph with fn create_channel_merger(
     channel_count_mode=Explicit,
     channel_interpretation=Speakers,
     out_channels=number_of_inputs,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_media_stream_source(
+  self,
+  _ctx_id,
+  stream,
+) {
+  let in_ch = stream.channels()
+  let ch = if in_ch < 1 { 1 } else if in_ch > 32 { 32 } else { in_ch }
+  let in_sr = if stream.sample_rate() > 0.0 {
+    stream.sample_rate()
+  } else {
+    self.sample_rate
+  }
+  self.alloc_node(
+    MediaStreamSource({
+      input: stream,
+      in_sr,
+      in_ch: ch,
+      pull_scratch: FixedArray::make(256 * ch, Float::from_double(0.0)),
+      ring: FixedArray::make(1024 * ch, Float::from_double(0.0)),
+      ring_frames: 0,
+      read_pos: 0.0,
+    }),
+    channel_count=ch,
+    channel_count_mode=Max,
+    channel_interpretation=Speakers,
+    out_channels=ch,
   )
 }
 

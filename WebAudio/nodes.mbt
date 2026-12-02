@@ -2196,3 +2196,95 @@ pub fn[D : AudioNode] ChannelMergerNode::disconnect_from(
     input,
   )
 }
+
+///|
+/// Live microphone / media stream source node (`MediaStreamAudioSourceNode`).
+pub struct MediaStreamAudioSourceNode {
+  priv backend : &AudioBackend
+  priv ctx_id : Int32
+  priv id : Int32
+  priv input_sample_rate : Double
+  priv input_channels : Int32
+}
+
+///|
+pub impl AudioNode for MediaStreamAudioSourceNode with fn node_id(self) {
+  self.id
+}
+
+///|
+pub extend MediaStreamAudioSourceNode with AudioNode::{node_id}
+
+///|
+/// Sample rate of the attached capture stream in Hz.
+pub fn MediaStreamAudioSourceNode::sample_rate(
+  self : MediaStreamAudioSourceNode,
+) -> Double {
+  self.input_sample_rate
+}
+
+///|
+/// Channel count of the attached capture stream.
+pub fn MediaStreamAudioSourceNode::channels(
+  self : MediaStreamAudioSourceNode,
+) -> Int32 {
+  self.input_channels
+}
+
+///|
+/// Connect this `MediaStreamAudioSourceNode` to `dst`.
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect(
+  self : MediaStreamAudioSourceNode,
+  dst : D,
+  output~ : Int32 = 0,
+  input~ : Int32 = 0,
+) -> Unit {
+  self.backend.connect_node(self.ctx_id, self.id, dst.node_id(), output, input)
+}
+
+///|
+/// Connect this `MediaStreamAudioSourceNode` to `dst` and return `dst`.
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect_to(
+  self : MediaStreamAudioSourceNode,
+  dst : D,
+  output~ : Int32 = 0,
+  input~ : Int32 = 0,
+) -> D {
+  self.backend.connect_node(self.ctx_id, self.id, dst.node_id(), output, input)
+  dst
+}
+
+///|
+/// Connect this `MediaStreamAudioSourceNode` to modulate `param`.
+pub fn MediaStreamAudioSourceNode::connect_param(
+  self : MediaStreamAudioSourceNode,
+  param : AudioParam,
+  output~ : Int32 = 0,
+) -> Unit {
+  self.backend.connect_param(self.ctx_id, self.id, param.id, output)
+}
+
+///|
+/// Disconnect all outgoing connections.
+pub fn MediaStreamAudioSourceNode::disconnect(
+  self : MediaStreamAudioSourceNode,
+) -> Unit {
+  self.backend.disconnect_all(self.ctx_id, self.id)
+}
+
+///|
+/// Disconnect from `dst`.
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::disconnect_from(
+  self : MediaStreamAudioSourceNode,
+  dst : D,
+  output~ : Int32 = 0,
+  input~ : Int32 = 0,
+) -> Unit {
+  self.backend.disconnect_node(
+    self.ctx_id,
+    self.id,
+    dst.node_id(),
+    output,
+    input,
+  )
+}

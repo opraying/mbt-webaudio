@@ -11,7 +11,7 @@ pub const RENDER_QUANTUM_FRAMES : Int32 = 128
 ///|
 /// Return the `opraying/webaudio` module version string.
 pub fn version() -> String {
-  "0.3.0"
+  "0.4.0"
 }
 
 ///|
@@ -321,6 +321,53 @@ pub impl Show for AudioTimestamp with fn output(self, logger) {
 
 ///|
 pub extend AudioTimestamp with Show::{output, to_string}
+
+///|
+/// W3C Web Audio `AudioContextLatencyCategory` controlling adaptive jitter-shield
+/// output buffering targets (`Interactive` ~40 ms, `Balanced` ~85 ms, `Playback` ~180 ms,
+/// or `Exact(seconds)` clamped to `10 ms .. 500 ms`).
+#derive(Eq, Debug)
+pub(all) enum AudioLatencyCategory {
+  Interactive
+  Balanced
+  Playback
+  Exact(Double)
+}
+
+///|
+pub extend AudioLatencyCategory with Eq::{equal, not_equal}
+
+///|
+pub extend AudioLatencyCategory with @debug.Debug::{to_repr}
+
+///|
+pub impl Show for AudioLatencyCategory with fn output(self, logger) {
+  match self {
+    Interactive => logger.write_string("interactive")
+    Balanced => logger.write_string("balanced")
+    Playback => logger.write_string("playback")
+    Exact(s) => logger.write_string("\{s}")
+  }
+}
+
+///|
+pub extend AudioLatencyCategory with Show::{output, to_string}
+
+///|
+/// Return the steady-state target output buffer watermark in seconds for this latency hint.
+pub fn AudioLatencyCategory::target_latency_seconds(
+  self : AudioLatencyCategory,
+) -> Double {
+  match self {
+    Interactive => 0.040
+    Balanced => 0.085
+    Playback => 0.180
+    Exact(sec) => {
+      let s = if is_finite_d(sec) { sec } else { 0.040 }
+      clamp_d(s, 0.010, 0.500)
+    }
+  }
+}
 
 ///|
 /// Common trait implemented by every W3C `AudioNode` type.

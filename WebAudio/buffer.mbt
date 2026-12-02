@@ -66,6 +66,84 @@ pub fn AudioBuffer::from_planar(
 }
 
 ///|
+/// Construct a planar `AudioBuffer` by deinterleaving `[L0, R0, L1, R1, ...]` float32 samples.
+pub fn AudioBuffer::from_interleaved_f32(
+  samples : ArrayView[Float],
+  number_of_channels~ : Int32,
+  sample_rate~ : Double,
+) -> AudioBuffer raise AudioError {
+  if number_of_channels < 1 || number_of_channels > 32 {
+    raise NotSupported(
+      "number_of_channels must be in 1..=32 (got \{number_of_channels})",
+    )
+  }
+  let frames = samples.length() / number_of_channels
+  if frames < 1 {
+    raise NotSupported("AudioBuffer length must be >= 1")
+  }
+  let buf = AudioBuffer::new(number_of_channels~, length=frames, sample_rate~)
+  for f = 0; f < frames; f = f + 1 {
+    let base = f * number_of_channels
+    for c = 0; c < number_of_channels; c = c + 1 {
+      buf.channels[c][f] = samples[base + c]
+    }
+  }
+  buf
+}
+
+///|
+/// Sniff the encoded audio container/codec format from leading magic bytes.
+/// Returns one of `"wav"`, `"flac"`, `"ogg"`, `"mp3"`, `"m4a"`, `"aiff"`, `"aac"`, `"webm"`, or `"unknown"`.
+pub fn sniff_audio_format(data : BytesView) -> String {
+  let n = data.length()
+  if n >= 12 &&
+    wav_tag_eq(data, 0, b'R', b'I', b'F', b'F') &&
+    wav_tag_eq(data, 8, b'W', b'A', b'V', b'E') {
+    return "wav"
+  }
+  if n >= 4 && wav_tag_eq(data, 0, b'f', b'L', b'a', b'C') {
+    return "flac"
+  }
+  if n >= 4 && wav_tag_eq(data, 0, b'O', b'g', b'g', b'S') {
+    return "ogg"
+  }
+  if n >= 12 &&
+    wav_tag_eq(data, 0, b'F', b'O', b'R', b'M') &&
+    (
+      wav_tag_eq(data, 8, b'A', b'I', b'F', b'F') ||
+      wav_tag_eq(data, 8, b'A', b'I', b'F', b'C')
+    ) {
+    return "aiff"
+  }
+  if n >= 8 && wav_tag_eq(data, 4, b'f', b't', b'y', b'p') {
+    return "m4a"
+  }
+  if n >= 4 && wav_tag_eq(data, 0, b'A', b'D', b'I', b'F') {
+    return "aac"
+  }
+  if n >= 4 &&
+    data[0] == b'\x1A' &&
+    data[1] == b'\x45' &&
+    data[2] == b'\xDF' &&
+    data[3] == b'\xA3' {
+    return "webm"
+  }
+  if n >= 3 && data[0] == b'I' && data[1] == b'D' && data[2] == b'3' {
+    return "mp3"
+  }
+  if n >= 2 && data[0] == b'\xFF' {
+    let b1 = data[1].to_int()
+    if (b1 & 0xF6) == 0xF0 {
+      return "aac"
+    }
+    if (b1 & 0xE0) == 0xE0 {
+      return "mp3"
+    }
+  }
+  "unknown"
+}
+
+///|
 /// Sample rate of the audio buffer in Hz.
 pub fn AudioBuffer::sample_rate(self : AudioBuffer) -> Double {
   self.sample_rate_hz

@@ -92,6 +92,8 @@ pub fn encode_audio_buffer_wav_f32(AudioBuffer) -> Bytes raise AudioError
 
 pub fn run_async_task(async () -> Unit noraise) -> Unit
 
+pub fn sniff_audio_format(BytesView) -> String
+
 pub fn version() -> String
 
 // Errors
@@ -140,6 +142,7 @@ pub struct AudioBuffer {
 pub fn AudioBuffer::copy_from_channel(Self, FixedArray[Float], Int32, buffer_offset? : Int32) -> Unit raise AudioError
 pub fn AudioBuffer::copy_to_channel(Self, ArrayView[Float], Int32, buffer_offset? : Int32) -> Unit raise AudioError
 pub fn AudioBuffer::duration(Self) -> Double
+pub fn AudioBuffer::from_interleaved_f32(ArrayView[Float], number_of_channels~ : Int32, sample_rate~ : Double) -> Self raise AudioError
 pub fn AudioBuffer::from_planar(ArrayView[FixedArray[Float]], sample_rate~ : Double) -> Self raise AudioError
 pub fn AudioBuffer::get_channel_data(Self, Int32) -> FixedArray[Float] raise AudioError
 pub fn AudioBuffer::length(Self) -> Int32
@@ -194,6 +197,7 @@ pub fn AudioContext::create_delay(Self, max_delay_time? : Double) -> DelayNode r
 pub fn AudioContext::create_dynamics_compressor(Self) -> DynamicsCompressorNode
 pub fn AudioContext::create_gain(Self) -> GainNode
 pub fn AudioContext::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn AudioContext::create_media_stream_source(Self, &AudioInputStreamHandle) -> MediaStreamAudioSourceNode raise AudioError
 pub fn AudioContext::create_oscillator(Self) -> OscillatorNode
 pub fn AudioContext::create_panner(Self) -> PannerNode
 pub fn AudioContext::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
@@ -204,12 +208,14 @@ pub async fn AudioContext::decode_audio_data(Self, BytesView) -> AudioBuffer rai
 pub fn AudioContext::destination(Self) -> AudioDestinationNode
 pub fn AudioContext::get_output_timestamp(Self) -> AudioTimestamp
 pub fn AudioContext::listener(Self) -> AudioListener
-pub fn AudioContext::new(sample_rate? : Double, channels? : Int32, driver? : &AudioOutputDriver, backend? : &AudioBackend) -> Self raise AudioError
+pub fn AudioContext::new(sample_rate? : Double, channels? : Int32, latency_hint? : AudioLatencyCategory, driver? : &AudioOutputDriver, codec? : &AudioCodecDriver, input_driver? : &AudioInputDriver, backend? : &AudioBackend) -> Self raise AudioError
 pub fn AudioContext::output_latency(Self) -> Double
 pub fn AudioContext::pump(Self, max_quanta? : Int32) -> Int32
+pub fn AudioContext::pump_adaptive(Self, max_quanta? : Int32) -> Int32
 pub async fn AudioContext::resume_(Self) -> Unit raise AudioError
 pub fn AudioContext::resume_sync(Self) -> Unit raise AudioError
 pub fn AudioContext::sample_rate(Self) -> Double
+pub fn AudioContext::set_latency_hint(Self, AudioLatencyCategory) -> Unit
 pub fn AudioContext::state(Self) -> AudioContextState
 pub async fn AudioContext::suspend(Self) -> Unit raise AudioError
 pub fn AudioContext::suspend_sync(Self) -> Unit raise AudioError
@@ -258,6 +264,7 @@ pub fn AudioGraph::create_delay(Self, max_delay_time? : Double) -> DelayNode rai
 pub fn AudioGraph::create_dynamics_compressor(Self) -> DynamicsCompressorNode
 pub fn AudioGraph::create_gain(Self) -> GainNode
 pub fn AudioGraph::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn AudioGraph::create_media_stream_source(Self, &AudioInputStreamHandle) -> MediaStreamAudioSourceNode raise AudioError
 pub fn AudioGraph::create_oscillator(Self) -> OscillatorNode
 pub fn AudioGraph::create_panner(Self) -> PannerNode
 pub fn AudioGraph::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
@@ -296,11 +303,15 @@ pub fn AudioHost::backend_name(Self) -> String
 pub fn AudioHost::bind_source_buffer(Self, Int32, Int32, Int32) -> Int32
 pub fn AudioHost::biquad_frequency_response(Self, Int32, Int32, BytesView) -> Bytes
 pub fn AudioHost::close_all(Self) -> Unit
+pub fn AudioHost::close_input_stream(Self, Int32) -> Int32
+pub fn AudioHost::codec_backend_name(Self) -> String
 pub fn AudioHost::connect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
 pub fn AudioHost::connect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
 pub fn AudioHost::create_buffer(Self, Int32, Int32, Int32, Double) -> Int32
 pub fn AudioHost::create_context(Self, Double, Int32, Int32) -> Int32
+pub fn AudioHost::create_media_stream_source_node(Self, Int32, Int32) -> Int32
 pub fn AudioHost::create_node(Self, Int32, Int32, Double, Double, String) -> Int32
+pub fn AudioHost::decode_audio_to_buffer(Self, Int32, BytesView) -> Int32
 pub fn AudioHost::decode_wav_to_buffer(Self, Int32, BytesView) -> Int32
 pub fn AudioHost::destination_node_id(Self, Int32) -> Int32
 pub fn AudioHost::destroy_context(Self, Int32) -> Int32
@@ -317,10 +328,13 @@ pub fn AudioHost::get_node_prop_str(Self, Int32, Int32, String) -> String
 pub fn AudioHost::get_sample_rate(Self, Int32) -> Double
 pub fn AudioHost::get_state(Self, Int32) -> Int32
 pub fn AudioHost::has_running_live_contexts(Self) -> Bool
+pub fn AudioHost::input_backend_name(Self) -> String
+pub fn AudioHost::is_input_supported(Self) -> Bool
 pub fn AudioHost::is_native_output_supported(Self) -> Bool
 pub fn AudioHost::last_error(Self) -> String
-pub fn AudioHost::new(&AudioOutputDriver) -> Self
-pub fn AudioHost::new_with_registry(&AudioOutputDriver, AudioSessionRegistry) -> Self
+pub fn AudioHost::new(&AudioOutputDriver, codec? : &AudioCodecDriver, input_driver? : &AudioInputDriver) -> Self
+pub fn AudioHost::new_with_registry(&AudioOutputDriver, AudioSessionRegistry, codec? : &AudioCodecDriver, input_driver? : &AudioInputDriver) -> Self
+pub fn AudioHost::open_input_stream(Self, Double, Int32) -> Int32
 pub fn AudioHost::param_get_value(Self, Int32, Int32, String) -> Double
 pub fn AudioHost::param_schedule(Self, Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
 pub fn AudioHost::pump_interleaved_f32_le(Self, Int32, Int32) -> Bytes
@@ -332,8 +346,25 @@ pub fn AudioHost::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
 pub fn AudioHost::set_node_prop_str(Self, Int32, Int32, String, String) -> Int32
 pub fn AudioHost::set_periodic_wave_coeffs(Self, Int32, Int32, BytesView, BytesView, Bool) -> Int32
 pub fn AudioHost::set_state(Self, Int32, Int32) -> Int32
+pub fn AudioHost::set_target_latency_seconds(Self, Int32, Double) -> Int32
+pub fn AudioHost::set_wave_shaper_curve(Self, Int32, Int32, BytesView) -> Int32
 pub fn AudioHost::start_node(Self, Int32, Int32, Double, Double, Double) -> Int32
 pub fn AudioHost::stop_node(Self, Int32, Int32, Double) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AudioLatencyCategory {
+  Interactive
+  Balanced
+  Playback
+  Exact(Double)
+}
+pub fn AudioLatencyCategory::equal(Self, Self) -> Bool
+pub fn AudioLatencyCategory::not_equal(Self, Self) -> Bool
+pub fn AudioLatencyCategory::output(Self, &Logger) -> Unit
+pub fn AudioLatencyCategory::target_latency_seconds(Self) -> Double
+pub fn AudioLatencyCategory::to_repr(Self) -> @debug.Repr
+pub fn AudioLatencyCategory::to_string(Self) -> String
+pub impl Show for AudioLatencyCategory
 
 pub struct AudioListener {
   // private fields
@@ -382,6 +413,7 @@ pub fn AudioSessionRegistry::connect_node(Self, Int32, Int32, Int32, Int32, Int3
 pub fn AudioSessionRegistry::connect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
 pub fn AudioSessionRegistry::create_buffer(Self, Int32, Int32, Int32, Double) -> Int32
 pub fn AudioSessionRegistry::create_context(Self, Double, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::create_media_stream_source_node(Self, Int32, &AudioInputStreamHandle) -> Int32
 pub fn AudioSessionRegistry::create_node(Self, Int32, Int32, Double, Double, String) -> Int32
 pub fn AudioSessionRegistry::decode_wav_to_buffer(Self, Int32, BytesView) -> Int32
 pub fn AudioSessionRegistry::destination_node_id(Self, Int32) -> Int32
@@ -404,12 +436,14 @@ pub fn AudioSessionRegistry::param_get_value(Self, Int32, Int32, String) -> Doub
 pub fn AudioSessionRegistry::param_schedule(Self, Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
 pub fn AudioSessionRegistry::pump_interleaved_f32_le(Self, Int32, Int32) -> Bytes
 pub fn AudioSessionRegistry::pump_quantum_f32(Self, Int32, FixedArray[Float]) -> Int32
+pub fn AudioSessionRegistry::register_buffer(Self, Int32, AudioBuffer) -> Int32
 pub fn AudioSessionRegistry::render_offline_f32_le(Self, Int32, Int32) -> Bytes
 pub fn AudioSessionRegistry::set_buffer_channel_f32_le(Self, Int32, Int32, Int32, BytesView) -> Int32
 pub fn AudioSessionRegistry::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
 pub fn AudioSessionRegistry::set_node_prop_str(Self, Int32, Int32, String, String) -> Int32
 pub fn AudioSessionRegistry::set_periodic_wave_coeffs(Self, Int32, Int32, BytesView, BytesView, Bool) -> Int32
 pub fn AudioSessionRegistry::set_state(Self, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::set_wave_shaper_curve(Self, Int32, Int32, BytesView) -> Int32
 pub fn AudioSessionRegistry::start_node(Self, Int32, Int32, Double, Double, Double) -> Int32
 pub fn AudioSessionRegistry::stop_node(Self, Int32, Int32, Double) -> Int32
 
@@ -457,6 +491,7 @@ pub fn BaseAudioContext::create_delay(Self, max_delay_time? : Double) -> DelayNo
 pub fn BaseAudioContext::create_dynamics_compressor(Self) -> DynamicsCompressorNode
 pub fn BaseAudioContext::create_gain(Self) -> GainNode
 pub fn BaseAudioContext::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn BaseAudioContext::create_media_stream_source(Self, &AudioInputStreamHandle) -> MediaStreamAudioSourceNode raise AudioError
 pub fn BaseAudioContext::create_oscillator(Self) -> OscillatorNode
 pub fn BaseAudioContext::create_panner(Self) -> PannerNode
 pub fn BaseAudioContext::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
@@ -678,6 +713,67 @@ pub fn IIRFilterNode::get_frequency_response(Self, ArrayView[Float], FixedArray[
 pub fn IIRFilterNode::node_id(Self) -> Int32
 pub impl AudioNode for IIRFilterNode
 
+pub struct LoopbackAudioInputDriver {
+  // private fields
+}
+pub fn LoopbackAudioInputDriver::input_backend_name(Self) -> String
+pub fn LoopbackAudioInputDriver::is_input_supported(Self) -> Bool
+pub fn LoopbackAudioInputDriver::last_stream(Self) -> LoopbackAudioInputStream?
+pub fn LoopbackAudioInputDriver::new() -> Self
+pub fn LoopbackAudioInputDriver::open_input_stream(Self, Double, Int32, Int32) -> &AudioInputStreamHandle raise AudioError
+pub impl AudioInputDriver for LoopbackAudioInputDriver
+
+pub struct LoopbackAudioInputStream {
+  // private fields
+}
+pub fn LoopbackAudioInputStream::available_read_frames(Self) -> Int32
+pub fn LoopbackAudioInputStream::channels(Self) -> Int32
+pub fn LoopbackAudioInputStream::close(Self) -> Unit
+pub fn LoopbackAudioInputStream::inject_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32
+pub fn LoopbackAudioInputStream::is_running(Self) -> Bool
+pub fn LoopbackAudioInputStream::new(sample_rate? : Double, channels? : Int32, capacity_frames? : Int32) -> Self
+pub fn LoopbackAudioInputStream::pull_f32_samples(Self, FixedArray[Float], Int32) -> Int32
+pub fn LoopbackAudioInputStream::resume_(Self) -> Unit raise AudioError
+pub fn LoopbackAudioInputStream::sample_rate(Self) -> Double
+pub fn LoopbackAudioInputStream::start(Self) -> Unit raise AudioError
+pub fn LoopbackAudioInputStream::suspend(Self) -> Unit raise AudioError
+pub impl AudioInputStreamHandle for LoopbackAudioInputStream
+
+pub struct MediaStreamAudioSourceNode {
+  // private fields
+}
+pub fn MediaStreamAudioSourceNode::channels(Self) -> Int32
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn MediaStreamAudioSourceNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn MediaStreamAudioSourceNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] MediaStreamAudioSourceNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn MediaStreamAudioSourceNode::node_id(Self) -> Int32
+pub fn MediaStreamAudioSourceNode::sample_rate(Self) -> Double
+pub impl AudioNode for MediaStreamAudioSourceNode
+
+pub struct NullAudioInputDriver {
+}
+pub fn NullAudioInputDriver::input_backend_name(Self) -> String
+pub fn NullAudioInputDriver::is_input_supported(Self) -> Bool
+pub fn NullAudioInputDriver::new() -> Self
+pub fn NullAudioInputDriver::open_input_stream(Self, Double, Int32, Int32) -> &AudioInputStreamHandle raise AudioError
+pub impl AudioInputDriver for NullAudioInputDriver
+
+pub struct NullAudioInputStream {
+  // private fields
+}
+pub fn NullAudioInputStream::available_read_frames(Self) -> Int32
+pub fn NullAudioInputStream::channels(Self) -> Int32
+pub fn NullAudioInputStream::close(Self) -> Unit
+pub fn NullAudioInputStream::new(sample_rate? : Double, channels? : Int32) -> Self
+pub fn NullAudioInputStream::pull_f32_samples(Self, FixedArray[Float], Int32) -> Int32
+pub fn NullAudioInputStream::resume_(Self) -> Unit raise AudioError
+pub fn NullAudioInputStream::sample_rate(Self) -> Double
+pub fn NullAudioInputStream::start(Self) -> Unit raise AudioError
+pub fn NullAudioInputStream::suspend(Self) -> Unit raise AudioError
+pub impl AudioInputStreamHandle for NullAudioInputStream
+
 pub struct NullAudioOutputDriver {
 }
 pub fn NullAudioOutputDriver::new() -> Self
@@ -717,7 +813,7 @@ pub async fn OfflineAudioContext::decode_audio_data(Self, BytesView) -> AudioBuf
 pub fn OfflineAudioContext::destination(Self) -> AudioDestinationNode
 pub fn OfflineAudioContext::length(Self) -> Int32
 pub fn OfflineAudioContext::listener(Self) -> AudioListener
-pub fn OfflineAudioContext::new(number_of_channels~ : Int32, length~ : Int32, sample_rate~ : Double, backend? : &AudioBackend) -> Self raise AudioError
+pub fn OfflineAudioContext::new(number_of_channels~ : Int32, length~ : Int32, sample_rate~ : Double, codec? : &AudioCodecDriver, backend? : &AudioBackend) -> Self raise AudioError
 pub fn OfflineAudioContext::sample_rate(Self) -> Double
 pub async fn OfflineAudioContext::start_rendering(Self) -> AudioBuffer raise AudioError
 pub fn OfflineAudioContext::start_rendering_sync(Self) -> AudioBuffer raise AudioError
@@ -830,8 +926,11 @@ pub fn PeriodicWave::real(Self) -> ArrayView[Double]
 pub struct SoftwareAudioBackend {
   // private fields
 }
-pub fn SoftwareAudioBackend::headless() -> Self
-pub fn SoftwareAudioBackend::new(&AudioOutputDriver) -> Self
+pub fn SoftwareAudioBackend::codec_backend_name(Self) -> String
+pub fn SoftwareAudioBackend::headless(codec? : &AudioCodecDriver, input_driver? : &AudioInputDriver) -> Self
+pub fn SoftwareAudioBackend::input_backend_name(Self) -> String
+pub fn SoftwareAudioBackend::new(&AudioOutputDriver, codec? : &AudioCodecDriver, input_driver? : &AudioInputDriver) -> Self
+pub fn SoftwareAudioBackend::open_input_stream(Self, sample_rate? : Double, channels? : Int32, frames_per_buffer? : Int32) -> &AudioInputStreamHandle raise AudioError
 pub impl AudioBackend for SoftwareAudioBackend
 
 pub struct StereoPannerNode {
@@ -846,6 +945,13 @@ pub fn StereoPannerNode::disconnect_param(Self, AudioParam, output? : Int32) -> 
 pub fn StereoPannerNode::node_id(Self) -> Int32
 pub fn StereoPannerNode::pan(Self) -> AudioParam
 pub impl AudioNode for StereoPannerNode
+
+pub struct WavAudioCodecDriver {
+}
+pub fn WavAudioCodecDriver::codec_backend_name(Self) -> String
+pub fn WavAudioCodecDriver::decode_audio_bytes(Self, BytesView) -> AudioBuffer raise AudioError
+pub fn WavAudioCodecDriver::new() -> Self
+pub impl AudioCodecDriver for WavAudioCodecDriver
 
 pub struct WaveShaperNode {
   // private fields
@@ -878,6 +984,9 @@ pub(open) trait AudioBackend {
   fn context_output_latency(Self, Int32) -> Double
   fn context_destination_id(Self, Int32) -> Int32
   fn context_pump(Self, Int32, Int32) -> Int32
+  fn context_pump_adaptive(Self, Int32, Int32) -> Int32
+  fn context_set_latency_hint(Self, Int32, AudioLatencyCategory) -> Unit
+  fn context_decode_audio_data_sync(Self, Int32, BytesView) -> AudioBuffer raise AudioError
   fn context_set_state_cb(Self, Int32, AudioContextState, () -> Unit, (AudioError) -> Unit) -> Unit
   fn context_start_rendering_cb(Self, Int32, (AudioBuffer) -> Unit, (AudioError) -> Unit) -> Unit
   fn context_decode_audio_data_cb(Self, Int32, BytesView, (AudioBuffer) -> Unit, (AudioError) -> Unit) -> Unit
@@ -896,6 +1005,7 @@ pub(open) trait AudioBackend {
   fn create_analyser(Self, Int32) -> Int32
   fn create_channel_splitter(Self, Int32, Int32) -> Int32 raise AudioError
   fn create_channel_merger(Self, Int32, Int32) -> Int32 raise AudioError
+  fn create_media_stream_source(Self, Int32, &AudioInputStreamHandle) -> Int32 raise AudioError
   fn connect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Unit
   fn connect_param(Self, Int32, Int32, Int32, Int32) -> Unit
   fn disconnect_all(Self, Int32, Int32) -> Unit
@@ -963,6 +1073,28 @@ pub(open) trait AudioBackend {
   fn analyser_get_byte_freq(Self, Int32, Int32, FixedArray[Byte]) -> Unit
 }
 
+pub(open) trait AudioCodecDriver {
+  fn codec_backend_name(Self) -> String
+  fn decode_audio_bytes(Self, BytesView) -> AudioBuffer raise AudioError
+}
+
+pub(open) trait AudioInputDriver {
+  fn is_input_supported(Self) -> Bool
+  fn input_backend_name(Self) -> String
+  fn open_input_stream(Self, Double, Int32, Int32) -> &AudioInputStreamHandle raise AudioError
+}
+
+pub(open) trait AudioInputStreamHandle {
+  fn start(Self) -> Unit raise AudioError
+  fn suspend(Self) -> Unit raise AudioError
+  fn resume_(Self) -> Unit raise AudioError
+  fn close(Self) -> Unit
+  fn pull_f32_samples(Self, FixedArray[Float], Int32) -> Int32
+  fn available_read_frames(Self) -> Int32
+  fn sample_rate(Self) -> Double
+  fn channels(Self) -> Int32
+}
+
 pub(open) trait AudioNode {
   fn node_id(Self) -> Int32
 }
@@ -981,6 +1113,7 @@ pub(open) trait AudioOutputStreamHandle {
   fn push_f32_bytes(Self, BytesView) -> Int32
   fn push_f32_samples(Self, FixedArray[Float], Int32) -> Int32
   fn available_write_frames(Self) -> Int32
+  fn buffered_frames(Self) -> Int32
   fn current_time_seconds(Self) -> Double
   fn output_latency_seconds(Self) -> Double
 }

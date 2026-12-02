@@ -21,11 +21,20 @@ pub struct LinuxAudioBackend {
   // private fields
 }
 pub fn LinuxAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn LinuxAudioBackend::codec(Self) -> LinuxAudioCodec
 pub fn LinuxAudioBackend::driver(Self) -> LinuxAudioDriver
 pub fn LinuxAudioBackend::hardware_backend_name(Self) -> String
+pub fn LinuxAudioBackend::input_driver(Self) -> LinuxAudioInputDriver
 pub fn LinuxAudioBackend::last_stream(Self) -> LinuxAudioStream?
 pub fn LinuxAudioBackend::new(allow_null_fallback? : Bool) -> Self
 pub fn LinuxAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct LinuxAudioCodec {
+}
+pub fn LinuxAudioCodec::codec_backend_name(Self) -> String
+pub fn LinuxAudioCodec::decode_audio_bytes(Self, BytesView) -> @WebAudio.AudioBuffer raise @WebAudio.AudioError
+pub fn LinuxAudioCodec::new() -> Self
+pub impl @WebAudio.AudioCodecDriver for LinuxAudioCodec
 
 pub struct LinuxAudioDriver {
   // private fields
@@ -33,6 +42,23 @@ pub struct LinuxAudioDriver {
 pub fn LinuxAudioDriver::last_stream(Self) -> LinuxAudioStream?
 pub fn LinuxAudioDriver::new(allow_null_fallback? : Bool, app_name? : String) -> Self
 pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver
+
+pub struct LinuxAudioInputDriver {
+  // private fields
+}
+pub fn LinuxAudioInputDriver::input_backend_name(Self) -> String
+pub fn LinuxAudioInputDriver::is_input_supported(Self) -> Bool
+pub fn LinuxAudioInputDriver::last_stream(Self) -> LinuxAudioInputStream?
+pub fn LinuxAudioInputDriver::new(allow_null_fallback? : Bool, app_name? : String) -> Self
+pub fn LinuxAudioInputDriver::open_input_stream(Self, Double, Int32, Int32) -> &@WebAudio.AudioInputStreamHandle raise @WebAudio.AudioError
+pub impl @WebAudio.AudioInputDriver for LinuxAudioInputDriver
+
+pub struct LinuxAudioInputStream {
+  // private fields
+}
+pub fn LinuxAudioInputStream::inject_test_samples(Self, FixedArray[Float], sample_count? : Int32) -> Int32
+pub fn LinuxAudioInputStream::open(sample_rate? : Double, channels? : Int32, buffer_frames? : Int32, allow_null_fallback? : Bool, app_name? : String, stream_name? : String) -> Self raise @WebAudio.AudioError
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream
 
 pub struct LinuxAudioStream {
   // private fields

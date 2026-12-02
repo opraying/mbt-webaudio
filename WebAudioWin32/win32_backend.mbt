@@ -299,6 +299,17 @@ pub impl @WebAudio.AudioOutputStreamHandle for Win32AudioStream with fn availabl
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for Win32AudioStream with fn buffered_frames(
+  self,
+) {
+  if self.closed {
+    return 0
+  }
+  let q = self.inner.queued_frames() catch { _ => 0U }
+  q.reinterpret_as_int()
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for Win32AudioStream with fn current_time_seconds(
   self,
 ) {
@@ -389,9 +400,290 @@ pub impl @WebAudio.AudioOutputDriver for Win32AudioDriver with fn open_stream(
 }
 
 ///|
-/// Windows W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with `Win32AudioDriver`.
+/// Windows audio codec driver decoding WAV natively and MP3/AAC/M4A/FLAC/WMA
+/// via lazy-loaded Media Foundation in `opraying/win32/Audioclient`.
+pub struct Win32AudioCodec {}
+
+///|
+/// Create a `Win32AudioCodec`.
+pub fn Win32AudioCodec::new() -> Win32AudioCodec {
+  Win32AudioCodec::{ }
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for Win32AudioCodec with fn codec_backend_name(
+  _self,
+) {
+  "win32-mediafoundation"
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for Win32AudioCodec with fn decode_audio_bytes(
+  _self,
+  data,
+) {
+  let dec = @Audioclient.decode_audio_bytes(data) catch {
+    err =>
+      raise @WebAudio.AudioError::EncodingError(
+        "WebAudioWin32 decode failed: \{err}",
+      )
+  }
+  @WebAudio.AudioBuffer::from_interleaved_f32(
+    dec.samples[:],
+    number_of_channels=dec.channels.reinterpret_as_int(),
+    sample_rate=dec.sample_rate.to_double(),
+  )
+}
+
+///|
+pub extend Win32AudioCodec with @WebAudio.AudioCodecDriver::{
+  codec_backend_name,
+  decode_audio_bytes,
+}
+
+///|
+/// Windows WASAPI (or cross-platform mock) microphone capture stream wrapping
+/// `@Audioclient.PcmInputStream`.
+pub struct Win32AudioInputStream {
+  priv inner : @Audioclient.PcmInputStream
+  priv mut closed : Bool
+}
+
+///|
+/// Open a live Windows WASAPI shared-mode float32 PCM capture stream.
+pub fn Win32AudioInputStream::open(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+  buffer_ms~ : Int32 = 40,
+  ring_frames~ : Int32 = 16384,
+) -> Win32AudioInputStream raise @WebAudio.AudioError {
+  let sr = if sample_rate < 8000.0 {
+    48000U
+  } else {
+    sample_rate.to_int().reinterpret_as_uint()
+  }
+  let ch = if channels < 1 { 1U } else { channels.reinterpret_as_uint() }
+  let ms = if buffer_ms < 10 { 40U } else { buffer_ms.reinterpret_as_uint() }
+  let rf = if ring_frames < 1024 {
+    16384U
+  } else {
+    ring_frames.reinterpret_as_uint()
+  }
+  let inner = @Audioclient.PcmInputStream::open(
+    sample_rate=sr,
+    channels=ch,
+    buffer_ms=ms,
+    ring_frames=rf,
+  ) catch {
+    err => raise win32_failure_to_audio_error("open_input", err)
+  }
+  { inner, closed: false, }
+}
+
+///|
+/// Open a deterministic mock `Win32AudioInputStream` (cross-platform for CI/tests).
+pub fn Win32AudioInputStream::open_mock(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+  ring_frames~ : Int32 = 16384,
+) -> Win32AudioInputStream raise @WebAudio.AudioError {
+  let sr = if sample_rate < 8000.0 {
+    48000U
+  } else {
+    sample_rate.to_int().reinterpret_as_uint()
+  }
+  let ch = if channels < 1 { 1U } else { channels.reinterpret_as_uint() }
+  let rf = if ring_frames < 1024 {
+    16384U
+  } else {
+    ring_frames.reinterpret_as_uint()
+  }
+  let inner = @Audioclient.PcmInputStream::open_mock(
+    sample_rate=sr,
+    channels=ch,
+    ring_frames=rf,
+  ) catch {
+    err => raise win32_failure_to_audio_error("open_input_mock", err)
+  }
+  { inner, closed: false, }
+}
+
+///|
+/// Inject interleaved float32 samples into a mock `Win32AudioInputStream`.
+pub fn Win32AudioInputStream::inject_mock_samples(
+  self : Win32AudioInputStream,
+  samples : FixedArray[Float],
+  frame_count~ : Int32 = -1,
+) -> Int32 raise @WebAudio.AudioError {
+  self.inner.inject_mock_f32_samples(samples, frame_count~) catch {
+    err => raise win32_failure_to_audio_error("inject_mock_samples", err)
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn start(
+  self,
+) {
+  self.inner.start() catch {
+    err => raise win32_failure_to_audio_error("input_start", err)
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn suspend(
+  self,
+) {
+  self.inner.suspend() catch {
+    err => raise win32_failure_to_audio_error("input_suspend", err)
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn resume_(
+  self,
+) {
+  self.inner.resume_stream() catch {
+    err => raise win32_failure_to_audio_error("input_resume", err)
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn close(
+  self,
+) {
+  self.closed = true
+  self.inner.close()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn pull_f32_samples(
+  self,
+  out,
+  max_frames,
+) {
+  if self.closed {
+    return -1
+  }
+  self.inner.pull_f32_samples(out, frame_count=max_frames) catch {
+    _ => -1
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn available_read_frames(
+  self,
+) {
+  if self.closed {
+    0
+  } else {
+    self.inner.available_read_frames().reinterpret_as_int()
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn sample_rate(
+  self,
+) {
+  self.inner.sample_rate().to_double()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for Win32AudioInputStream with fn channels(
+  self,
+) {
+  self.inner.channels().reinterpret_as_int()
+}
+
+///|
+/// Windows WASAPI `AudioInputDriver` creating live or mock `Win32AudioInputStream` instances.
+pub struct Win32AudioInputDriver {
+  priv mock : Bool
+  priv allow_mock_fallback : Bool
+  priv streams : Array[Win32AudioInputStream]
+}
+
+///|
+/// Create a `Win32AudioInputDriver`.
+pub fn Win32AudioInputDriver::new(
+  mock~ : Bool = false,
+  allow_mock_fallback~ : Bool = false,
+) -> Win32AudioInputDriver {
+  { mock, allow_mock_fallback, streams: [], }
+}
+
+///|
+/// Return the most recently opened `Win32AudioInputStream`, if any.
+pub fn Win32AudioInputDriver::last_stream(
+  self : Win32AudioInputDriver,
+) -> Win32AudioInputStream? {
+  if self.streams.is_empty() {
+    None
+  } else {
+    Some(self.streams[self.streams.length() - 1])
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for Win32AudioInputDriver with fn is_input_supported(
+  _self,
+) {
+  true
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for Win32AudioInputDriver with fn input_backend_name(
+  self,
+) {
+  if self.mock {
+    "wasapi-mock"
+  } else {
+    "wasapi"
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for Win32AudioInputDriver with fn open_input_stream(
+  self,
+  sample_rate,
+  channels,
+  _frames_per_buffer,
+) {
+  let s = if self.mock {
+    Win32AudioInputStream::open_mock(sample_rate~, channels~)
+  } else {
+    let live_res : Result[Win32AudioInputStream, @WebAudio.AudioError] = Ok(
+      Win32AudioInputStream::open(sample_rate~, channels~),
+    ) catch {
+      err => Err(err)
+    }
+    match live_res {
+      Ok(st) => st
+      Err(err) =>
+        if self.allow_mock_fallback {
+          Win32AudioInputStream::open_mock(sample_rate~, channels~)
+        } else {
+          raise err
+        }
+    }
+  }
+  self.streams.push(s)
+  s
+}
+
+///|
+pub extend Win32AudioInputDriver with @WebAudio.AudioInputDriver::{
+  is_input_supported,
+  input_backend_name,
+  open_input_stream,
+}
+
+///|
+/// Windows W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with
+/// `Win32AudioDriver`, `Win32AudioCodec`, and `Win32AudioInputDriver`.
 pub struct Win32AudioBackend {
   priv driver : Win32AudioDriver
+  priv codec : Win32AudioCodec
+  priv input_driver : Win32AudioInputDriver
   priv inner : @WebAudio.SoftwareAudioBackend
 }
 
@@ -402,8 +694,24 @@ pub fn Win32AudioBackend::new(
   allow_mock_fallback~ : Bool = false,
 ) -> Win32AudioBackend {
   let driver = Win32AudioDriver::new(mock~, allow_mock_fallback~)
-  let inner = @WebAudio.SoftwareAudioBackend::new(driver)
-  { driver, inner, }
+  let codec = Win32AudioCodec::new()
+  let input_driver = Win32AudioInputDriver::new(mock~, allow_mock_fallback~)
+  let inner = @WebAudio.SoftwareAudioBackend::new(driver, codec~, input_driver~)
+  { driver, codec, input_driver, inner, }
+}
+
+///|
+/// Return the underlying `Win32AudioCodec`.
+pub fn Win32AudioBackend::codec(self : Win32AudioBackend) -> Win32AudioCodec {
+  self.codec
+}
+
+///|
+/// Return the underlying `Win32AudioInputDriver`.
+pub fn Win32AudioBackend::input_driver(
+  self : Win32AudioBackend,
+) -> Win32AudioInputDriver {
+  self.input_driver
 }
 
 ///|
@@ -452,5 +760,11 @@ pub fn default_audio_context(
   mock~ : Bool = false,
 ) -> @WebAudio.AudioContext raise @WebAudio.AudioError {
   let driver = Win32AudioDriver::new(mock~)
-  @WebAudio.AudioContext::new(sample_rate~, channels~, driver~)
+  @WebAudio.AudioContext::new(
+    sample_rate~,
+    channels~,
+    driver~,
+    codec=Win32AudioCodec::new(),
+    input_driver=Win32AudioInputDriver::new(mock~),
+  )
 }

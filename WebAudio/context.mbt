@@ -96,13 +96,12 @@ pub async fn BaseAudioContext::decode_audio_data(
 }
 
 ///|
-/// Synchronously decode WAV audio bytes resampled to this context's sample rate.
+/// Synchronously decode encoded audio bytes (WAV or platform-codec formats) resampled to this context's sample rate.
 pub fn BaseAudioContext::decode_audio_data_sync(
   self : BaseAudioContext,
   data : BytesView,
 ) -> AudioBuffer raise AudioError {
-  let decoded = decode_wav_bytes(data)
-  decoded.resample(self.sample_rate())
+  self.backend.context_decode_audio_data_sync(self.ctx_id, data)
 }
 
 ///|
@@ -480,6 +479,22 @@ pub fn BaseAudioContext::create_channel_merger(
 }
 
 ///|
+/// Create a `MediaStreamAudioSourceNode` pulling captured audio from `stream`.
+pub fn BaseAudioContext::create_media_stream_source(
+  self : BaseAudioContext,
+  stream : &AudioInputStreamHandle,
+) -> MediaStreamAudioSourceNode raise AudioError {
+  let id = self.backend.create_media_stream_source(self.ctx_id, stream)
+  {
+    backend: self.backend,
+    ctx_id: self.ctx_id,
+    id,
+    input_sample_rate: stream.sample_rate(),
+    input_channels: stream.channels(),
+  }
+}
+
+///|
 /// Query a node's channel count.
 pub fn[N : AudioNode] BaseAudioContext::channel_count(
   self : BaseAudioContext,
@@ -555,18 +570,24 @@ pub struct AudioContext {
 pub fn AudioContext::new(
   sample_rate~ : Double = 48000.0,
   channels~ : Int32 = 2,
+  latency_hint? : AudioLatencyCategory,
   driver? : &AudioOutputDriver,
+  codec? : &AudioCodecDriver,
+  input_driver? : &AudioInputDriver,
   backend? : &AudioBackend,
 ) -> AudioContext raise AudioError {
   let resolved : &AudioBackend = match backend {
     Some(b) => b
     None =>
       match driver {
-        Some(d) => SoftwareAudioBackend::new(d)
-        None => SoftwareAudioBackend::headless()
+        Some(d) => SoftwareAudioBackend::new(d, codec?, input_driver?)
+        None => SoftwareAudioBackend::headless(codec?, input_driver?)
       }
   }
   let ctx_id = resolved.create_live_context(sample_rate, channels)
+  if latency_hint is Some(h) {
+    resolved.context_set_latency_hint(ctx_id, h)
+  }
   { base: { backend: resolved, ctx_id, }, }
 }
 
@@ -646,6 +667,24 @@ pub fn AudioContext::pump(
   max_quanta~ : Int32 = 8,
 ) -> Int32 {
   self.base.backend.context_pump(self.base.ctx_id, max_quanta)
+}
+
+///|
+/// Pump live output hardware guided by the adaptive jitter-shield watermark.
+pub fn AudioContext::pump_adaptive(
+  self : AudioContext,
+  max_quanta~ : Int32 = 32,
+) -> Int32 {
+  self.base.backend.context_pump_adaptive(self.base.ctx_id, max_quanta)
+}
+
+///|
+/// Configure the W3C latency hint category for adaptive output buffering.
+pub fn AudioContext::set_latency_hint(
+  self : AudioContext,
+  hint : AudioLatencyCategory,
+) -> Unit {
+  self.base.backend.context_set_latency_hint(self.base.ctx_id, hint)
 }
 
 ///|
@@ -871,6 +910,15 @@ pub fn AudioContext::create_channel_merger(
   self.base.create_channel_merger(number_of_inputs~)
 }
 
+///|
+/// Create a `MediaStreamAudioSourceNode` pulling captured audio from `stream`.
+pub fn AudioContext::create_media_stream_source(
+  self : AudioContext,
+  stream : &AudioInputStreamHandle,
+) -> MediaStreamAudioSourceNode raise AudioError {
+  self.base.create_media_stream_source(stream)
+}
+
 // ============================================================================
 // Deterministic W3C OfflineAudioContext
 // ============================================================================
@@ -888,11 +936,12 @@ pub fn OfflineAudioContext::new(
   number_of_channels~ : Int32,
   length~ : Int32,
   sample_rate~ : Double,
+  codec? : &AudioCodecDriver,
   backend? : &AudioBackend,
 ) -> OfflineAudioContext raise AudioError {
   let resolved : &AudioBackend = match backend {
     Some(b) => b
-    None => SoftwareAudioBackend::headless()
+    None => SoftwareAudioBackend::headless(codec?)
   }
   let ctx_id = resolved.create_offline_context(
     number_of_channels, length, sample_rate,

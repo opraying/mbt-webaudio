@@ -66,3 +66,51 @@ test "WebAudioApple: AppleAudioBackend and AudioContext offline driver pump" {
   }
   ctx.close_sync()
 }
+
+///|
+test "WebAudioApple: AppleAudioCodec decodes AIFF via AVAudioFile and offline mic capture" {
+  // Build a minimal valid 4-frame mono 16-bit 44100 Hz AIFF (big-endian) to exercise
+  // the real AVFoundation AVAudioFile non-WAV path on macOS!
+  let aiff = Bytes::from_array([
+    b'F', b'O', b'R', b'M', 0, 0, 0, 54, b'A', b'I', b'F', b'F',
+    // COMM chunk (18 bytes)
+     b'C', b'O', b'M', b'M', 0, 0, 0, 18, 0, 1, // 1 channel
+     0, 0, 0, 4, // 4 sample frames
+     0, 16, // 16 bits/sample
+     0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0, // 44100.0 in 80-bit extended
+    // SSND chunk (16 bytes: 8 header + 8 PCM)
+     b'S', b'S', b'N', b'D', 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00, 0x40,
+    0x00, 0xC0, 0x00, 0x7F, 0xFF,
+  ])
+  let codec = @WebAudioApple.AppleAudioCodec::new()
+  assert_eq(codec.codec_backend_name(), "apple-avfoundation")
+  let decoded = codec.decode_audio_bytes(aiff[:])
+  assert_eq(decoded.number_of_channels(), 1)
+  assert_eq(decoded.length(), 4)
+  assert_true((decoded.sample_rate() - 44100.0).abs() < 1.0)
+  let ch0 = decoded.get_channel_data(0)
+  assert_true((ch0[1].to_double() - 0.5).abs() < 0.01)
+  assert_true((ch0[2].to_double() + 0.5).abs() < 0.01)
+
+  // Offline AppleAudioInputDriver -> MediaStreamAudioSourceNode
+  let backend = @WebAudioApple.AppleAudioBackend::new(offline=true)
+  let mic = backend.input_driver().open_input_stream(48000.0, 1, 256)
+  mic.start()
+  match backend.input_driver().last_stream() {
+    Some(s) => {
+      let dc = FixedArray::make(256, Float::from_double(0.4))
+      assert_eq(s.inject_offline_samples(dc), 256)
+    }
+    None => fail("expected offline AppleAudioInputStream")
+  }
+  let ctx = @WebAudio.AudioContext::new(
+    sample_rate=48000.0,
+    channels=1,
+    backend=backend.as_backend(),
+  )
+  let src = ctx.create_media_stream_source(mic)
+  src.connect(ctx.destination())
+  assert_eq(ctx.pump(max_quanta=2), 256)
+  mic.close()
+  ctx.close_sync()
+}

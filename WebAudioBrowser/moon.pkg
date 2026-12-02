@@ -1,6 +1,8 @@
 import {
   "opraying/webaudio/WebAudio",
   "opraying/js/WebAudio" @JsAudio,
+  "opraying/js/Media",
+  "opraying/js/Window",
   "opraying/js/ArrayBuffer",
   "opraying/js/JsRuntime",
 }

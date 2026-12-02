@@ -28,3 +28,34 @@ test "WebAudioAndroid: driver metadata and offline AudioContext integration" {
     assert_true(raised)
   }
 }
+
+///|
+test "WebAudioAndroid: AndroidAudioCodec WAV fast-path and offline input driver" {
+  let codec = @WebAudioAndroid.AndroidAudioCodec::new()
+  assert_eq(codec.codec_backend_name(), "android-mediacodec")
+  let buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=64,
+    sample_rate=48000.0,
+  )
+  buf.get_channel_data(0)[0] = Float::from_double(0.5)
+  let wav = @WebAudio.encode_audio_buffer_wav(buf)
+  let dec = codec.decode_audio_bytes(wav[:])
+  assert_eq(dec.length(), 64)
+
+  let in_drv = @WebAudioAndroid.AndroidAudioInputDriver::new(offline=true)
+  assert_true(in_drv.is_input_supported())
+  let mic = in_drv.open_input_stream(48000.0, 1, 256)
+  mic.start()
+  match in_drv.last_stream() {
+    Some(s) => {
+      let src = FixedArray::make(128, Float::from_double(0.4))
+      assert_eq(s.inject_offline_samples(src), 128)
+    }
+    None => fail("expected AndroidAudioInputStream")
+  }
+  let out = FixedArray::make(128, Float::from_double(0.0))
+  assert_eq(mic.pull_f32_samples(out, 128), 128)
+  assert_true((out[0].to_double() - 0.4).abs() < 1.0e-5)
+  mic.close()
+}

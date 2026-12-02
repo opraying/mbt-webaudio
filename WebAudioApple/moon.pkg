@@ -1,6 +1,8 @@
 import {
   "opraying/webaudio/WebAudio",
   "opraying/objc2/AudioToolbox",
+  "opraying/objc2/AVFAudio",
+  "opraying/objc2/Foundation",
   "opraying/objc2/Objc2Runtime",
 }
 

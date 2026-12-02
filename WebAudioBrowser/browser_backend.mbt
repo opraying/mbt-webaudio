@@ -834,6 +834,38 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_pump(
 }
 
 ///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_pump_adaptive(
+  _self,
+  _ctx_id,
+  _max_quanta,
+) {
+  0
+}
+
+///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_set_latency_hint(
+  _self,
+  _ctx_id,
+  _hint,
+) {
+  ()
+}
+
+///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_decode_audio_data_sync(
+  self,
+  ctx_id,
+  data,
+) {
+  let sr = match self.contexts.get(ctx_id) {
+    Some(slot) => slot.base.sample_rate()
+    None => 48000.0
+  }
+  let decoded = @WebAudio.decode_wav_bytes(data)
+  decoded.resample(sr)
+}
+
+///|
 pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_set_state_cb(
   self,
   ctx_id,
@@ -1170,6 +1202,17 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_channel_m
       self.add_node(ctx_id, Merger(n))
     }
   }
+}
+
+///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_media_stream_source(
+  _self,
+  _ctx_id,
+  _stream,
+) {
+  raise @WebAudio.AudioError::NotSupported(
+    "Use open_microphone_stream() with browser AudioContext::create_media_stream_source on JS browser backend",
+  )
 }
 
 ///|
@@ -2581,6 +2624,21 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn buffered_frames(
+  self,
+) {
+  if self.state.closed {
+    return 0
+  }
+  let queued = self.state.w_pos - self.state.r_pos
+  if queued > 0 {
+    queued
+  } else {
+    0
+  }
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn current_time_seconds(
   self,
 ) {
@@ -2638,4 +2696,92 @@ pub impl @WebAudio.AudioOutputDriver for BrowserAudioOutputDriver with fn open_s
     )
   }
   open_browser_pcm_stream(sample_rate, channels, frames_per_buffer)
+}
+
+///|
+/// Request a browser microphone `@Media.MediaStream` via `navigator.mediaDevices.getUserMedia({ audio: true })`.
+pub async fn open_microphone_stream() -> @Media.MediaStream raise @WebAudio.AudioError {
+  let nav = @Window.navigator() catch {
+    err => raise js_err_to_audio_error(err)
+  }
+  let devices = @Media.navigator_media_devices(nav) catch {
+    err => raise js_err_to_audio_error(err)
+  }
+  devices.get_user_media(audio=@JsRuntime.as_any(true)) catch {
+    err => raise js_err_to_audio_error(err)
+  }
+}
+
+///|
+/// Browser `AudioCodecDriver` decoding WAV synchronously (use async `AudioContext::decode_audio_data` for MP3/AAC/OGG/FLAC in browsers).
+pub struct BrowserAudioCodec {}
+
+///|
+/// Create a `BrowserAudioCodec`.
+pub fn BrowserAudioCodec::new() -> BrowserAudioCodec {
+  BrowserAudioCodec::{ }
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for BrowserAudioCodec with fn codec_backend_name(
+  _self,
+) {
+  "browser-webaudio"
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for BrowserAudioCodec with fn decode_audio_bytes(
+  _self,
+  data,
+) {
+  @WebAudio.decode_wav_bytes(data)
+}
+
+///|
+pub extend BrowserAudioCodec with @WebAudio.AudioCodecDriver::{
+  codec_backend_name,
+  decode_audio_bytes,
+}
+
+///|
+/// Browser microphone `AudioInputDriver` descriptor (browser microphone capture is async via `open_microphone_stream()`).
+pub struct BrowserAudioInputDriver {}
+
+///|
+/// Create a `BrowserAudioInputDriver`.
+pub fn BrowserAudioInputDriver::new() -> BrowserAudioInputDriver {
+  BrowserAudioInputDriver::{ }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for BrowserAudioInputDriver with fn is_input_supported(
+  _self,
+) {
+  is_available()
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for BrowserAudioInputDriver with fn input_backend_name(
+  _self,
+) {
+  "browser-mediadevices"
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for BrowserAudioInputDriver with fn open_input_stream(
+  _self,
+  _sample_rate,
+  _channels,
+  _frames_per_buffer,
+) {
+  raise @WebAudio.AudioError::NotSupported(
+    "Browser microphone capture requires async open_microphone_stream()",
+  )
+}
+
+///|
+pub extend BrowserAudioInputDriver with @WebAudio.AudioInputDriver::{
+  is_input_supported,
+  input_backend_name,
+  open_input_stream,
 }

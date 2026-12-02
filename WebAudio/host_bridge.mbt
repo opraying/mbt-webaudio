@@ -590,6 +590,47 @@ pub fn AudioSessionRegistry::bind_source_buffer(
 }
 
 ///|
+/// Register a pre-decoded `AudioBuffer` into `ctx_id` and return its buffer id.
+pub fn AudioSessionRegistry::register_buffer(
+  self : AudioSessionRegistry,
+  ctx_id : Int32,
+  buf : AudioBuffer,
+) -> Int32 {
+  let slot = match self.get_ctx(ctx_id) {
+    Some(s) => s
+    None => return -1
+  }
+  let bid = slot.next_buf_id
+  slot.next_buf_id += 1
+  slot.buffers.set(bid, buf)
+  self.ok()
+  bid
+}
+
+///|
+/// Create a `MediaStreamAudioSourceNode` in `ctx_id` pulling from `stream` and return its node id.
+pub fn AudioSessionRegistry::create_media_stream_source_node(
+  self : AudioSessionRegistry,
+  ctx_id : Int32,
+  stream : &AudioInputStreamHandle,
+) -> Int32 {
+  let slot = match self.get_ctx(ctx_id) {
+    Some(s) => s
+    None => return -1
+  }
+  try {
+    let nid = AudioBackend::create_media_stream_source(slot.graph, 0, stream)
+    self.ok()
+    nid
+  } catch {
+    e => {
+      self.fail("\{e}")
+      -1
+    }
+  }
+}
+
+///|
 /// Decode RIFF/WAVE bytes into a registered buffer and return its buffer id.
 pub fn AudioSessionRegistry::decode_wav_to_buffer(
   self : AudioSessionRegistry,
@@ -931,6 +972,33 @@ pub fn AudioSessionRegistry::set_node_prop_str(
       self.ok()
       0
     }
+    "panningModel" => {
+      let model = match val {
+        "equalpower" => Equalpower
+        "HRTF" => HRTF
+        _ => {
+          self.fail("Unknown panningModel \{val}")
+          return -1
+        }
+      }
+      AudioBackend::panner_set_panning_model(slot.graph, 0, node_id, model)
+      self.ok()
+      0
+    }
+    "distanceModel" => {
+      let model = match val {
+        "linear" => Linear
+        "inverse" => Inverse
+        "exponential" => Exponential
+        _ => {
+          self.fail("Unknown distanceModel \{val}")
+          return -1
+        }
+      }
+      AudioBackend::panner_set_distance_model(slot.graph, 0, node_id, model)
+      self.ok()
+      0
+    }
     _ => {
       self.fail("Unsupported string property \{prop}")
       -1
@@ -939,7 +1007,7 @@ pub fn AudioSessionRegistry::set_node_prop_str(
 }
 
 ///|
-/// Get a string node property (`type`, `oversample`).
+/// Get a string node property (`type`, `oversample`, `panningModel`, `distanceModel`).
 pub fn AudioSessionRegistry::get_node_prop_str(
   self : AudioSessionRegistry,
   ctx_id : Int32,
@@ -960,7 +1028,45 @@ pub fn AudioSessionRegistry::get_node_prop_str(
       }
     "oversample" =>
       "\{AudioBackend::wave_shaper_get_oversample(slot.graph, 0, node_id)}"
+    "panningModel" =>
+      "\{AudioBackend::panner_get_panning_model(slot.graph, 0, node_id)}"
+    "distanceModel" =>
+      "\{AudioBackend::panner_get_distance_model(slot.graph, 0, node_id)}"
     _ => ""
+  }
+}
+
+///|
+/// Set or clear a `WaveShaperNode` transfer curve encoded as little-endian float32 bytes (empty clears curve).
+pub fn AudioSessionRegistry::set_wave_shaper_curve(
+  self : AudioSessionRegistry,
+  ctx_id : Int32,
+  node_id : Int32,
+  curve_f32_le : BytesView,
+) -> Int32 {
+  let slot = match self.get_ctx(ctx_id) {
+    Some(s) => s
+    None => return -1
+  }
+  try {
+    if curve_f32_le.length() == 0 {
+      AudioBackend::wave_shaper_set_curve(slot.graph, 0, node_id, None)
+    } else {
+      let curve = decode_f32_le_bytes(curve_f32_le)
+      AudioBackend::wave_shaper_set_curve(
+        slot.graph,
+        0,
+        node_id,
+        Some(curve[:]),
+      )
+    }
+    self.ok()
+    0
+  } catch {
+    e => {
+      self.fail("\{e}")
+      -1
+    }
   }
 }
 
@@ -1371,30 +1477,34 @@ pub fn AudioSessionRegistry::pump_interleaved_f32_le(
 
 ///|
 /// High-level multi-context audio host combining `AudioSessionRegistry` with a
-/// platform `&AudioOutputDriver`.
+/// platform `&AudioOutputDriver`, `&AudioCodecDriver`, and `&AudioInputDriver`.
 pub struct AudioHost {
   priv registry : AudioSessionRegistry
   priv driver : &AudioOutputDriver
+  priv codec : &AudioCodecDriver
+  priv input_driver : &AudioInputDriver
   priv streams : Map[Int32, &AudioOutputStreamHandle]
+  priv watermarks : Map[Int32, AdaptiveWatermark]
+  priv input_streams : Map[Int32, &AudioInputStreamHandle]
+  priv mut next_input_id : Int32
   priv live_ctx_ids : Map[Int32, Bool]
   priv mut pump_buf : FixedArray[Float]
   priv pump_ids_scratch : Array[Int32]
 }
 
 ///|
-/// Create an `AudioHost` backed by `driver`.
-pub fn AudioHost::new(driver : &AudioOutputDriver) -> AudioHost {
-  {
-    registry: AudioSessionRegistry::new(),
+/// Create an `AudioHost` backed by `driver` (with optional `codec` and `input_driver`).
+pub fn AudioHost::new(
+  driver : &AudioOutputDriver,
+  codec? : &AudioCodecDriver,
+  input_driver? : &AudioInputDriver,
+) -> AudioHost {
+  AudioHost::new_with_registry(
     driver,
-    streams: Map([]),
-    live_ctx_ids: Map([]),
-    pump_buf: FixedArray::make(
-      RENDER_QUANTUM_FRAMES * 2,
-      Float::from_double(0.0),
-    ),
-    pump_ids_scratch: [],
-  }
+    AudioSessionRegistry::new(),
+    codec?,
+    input_driver?,
+  )
 }
 
 ///|
@@ -1402,11 +1512,26 @@ pub fn AudioHost::new(driver : &AudioOutputDriver) -> AudioHost {
 pub fn AudioHost::new_with_registry(
   driver : &AudioOutputDriver,
   registry : AudioSessionRegistry,
+  codec? : &AudioCodecDriver,
+  input_driver? : &AudioInputDriver,
 ) -> AudioHost {
+  let c : &AudioCodecDriver = match codec {
+    Some(x) => x
+    None => WavAudioCodecDriver::new()
+  }
+  let inp : &AudioInputDriver = match input_driver {
+    Some(x) => x
+    None => NullAudioInputDriver::new()
+  }
   {
     registry,
     driver,
+    codec: c,
+    input_driver: inp,
     streams: Map([]),
+    watermarks: Map([]),
+    input_streams: Map([]),
+    next_input_id: 1,
     live_ctx_ids: Map([]),
     pump_buf: FixedArray::make(
       RENDER_QUANTUM_FRAMES * 2,
@@ -1441,6 +1566,24 @@ pub fn AudioHost::backend_name(self : AudioHost) -> String {
 }
 
 ///|
+/// Return the backend name of the injected `AudioCodecDriver`.
+pub fn AudioHost::codec_backend_name(self : AudioHost) -> String {
+  self.codec.codec_backend_name()
+}
+
+///|
+/// Return whether the injected `AudioInputDriver` supports microphone capture.
+pub fn AudioHost::is_input_supported(self : AudioHost) -> Bool {
+  self.input_driver.is_input_supported()
+}
+
+///|
+/// Return the backend name of the injected `AudioInputDriver`.
+pub fn AudioHost::input_backend_name(self : AudioHost) -> String {
+  self.input_driver.input_backend_name()
+}
+
+///|
 /// Return the count of currently open live output streams.
 pub fn AudioHost::active_stream_count(self : AudioHost) -> Int32 {
   self.streams.length()
@@ -1460,9 +1603,10 @@ pub fn AudioHost::create_context(
   }
   if offline_frames <= 0 {
     self.live_ctx_ids.set(id, true)
+    let sr = self.registry.get_sample_rate(id)
+    let ch = self.registry.get_channels(id)
+    self.watermarks.set(id, AdaptiveWatermark::new(sr, 0.040))
     if self.driver.is_supported() {
-      let sr = self.registry.get_sample_rate(id)
-      let ch = self.registry.get_channels(id)
       try {
         let stream = self.driver.open_stream(sr, ch, 256)
         stream.start()
@@ -1476,12 +1620,31 @@ pub fn AudioHost::create_context(
 }
 
 ///|
+/// Configure the target adaptive latency watermark (seconds, clamped `0.010..=0.500`) for `ctx_id`.
+pub fn AudioHost::set_target_latency_seconds(
+  self : AudioHost,
+  ctx_id : Int32,
+  seconds : Double,
+) -> Int32 {
+  let sr = self.registry.get_sample_rate(ctx_id)
+  if sr <= 0.0 {
+    return -1
+  }
+  match self.watermarks.get(ctx_id) {
+    Some(wm) => wm.set_target_seconds(sr, seconds)
+    None => self.watermarks.set(ctx_id, AdaptiveWatermark::new(sr, seconds))
+  }
+  0
+}
+
+///|
 /// Destroy a context and close its live output stream if present.
 pub fn AudioHost::destroy_context(self : AudioHost, ctx_id : Int32) -> Int32 {
   if self.streams.get(ctx_id) is Some(s) {
     s.close()
     self.streams.remove(ctx_id)
   }
+  self.watermarks.remove(ctx_id)
   self.live_ctx_ids.remove(ctx_id)
   self.registry.destroy_context(ctx_id)
 }
@@ -1546,7 +1709,7 @@ pub fn AudioHost::destination_node_id(
 }
 
 ///|
-/// Create a node inside `ctx_id`.
+/// Create a node inside `ctx_id` (`kind=15` dispatches to `create_media_stream_source_node` with `param1=input_id`).
 pub fn AudioHost::create_node(
   self : AudioHost,
   ctx_id : Int32,
@@ -1555,6 +1718,9 @@ pub fn AudioHost::create_node(
   param2 : Double,
   str1 : String,
 ) -> Int32 {
+  if kind == 15 {
+    return self.create_media_stream_source_node(ctx_id, param1.to_int())
+  }
   self.registry.create_node(ctx_id, kind, param1, param2, str1)
 }
 
@@ -1641,7 +1807,100 @@ pub fn AudioHost::decode_wav_to_buffer(
   ctx_id : Int32,
   wav_bytes : BytesView,
 ) -> Int32 {
-  self.registry.decode_wav_to_buffer(ctx_id, wav_bytes)
+  self.decode_audio_to_buffer(ctx_id, wav_bytes)
+}
+
+///|
+/// Decode encoded audio bytes (WAV, MP3, AAC, M4A, FLAC, OGG, Opus via platform codec driver)
+/// resampled to `ctx_id`'s sample rate and return its registered buffer id.
+pub fn AudioHost::decode_audio_to_buffer(
+  self : AudioHost,
+  ctx_id : Int32,
+  audio_bytes : BytesView,
+) -> Int32 {
+  let target_sr = self.registry.get_sample_rate(ctx_id)
+  if target_sr <= 0.0 {
+    self.registry.fail("unknown audio context \{ctx_id}")
+    return -1
+  }
+  try {
+    let decoded = self.codec.decode_audio_bytes(audio_bytes)
+    let resampled = decoded.resample(target_sr)
+    self.registry.register_buffer(ctx_id, resampled)
+  } catch {
+    e => {
+      self.registry.fail("\{e}")
+      -1
+    }
+  }
+}
+
+///|
+/// Open a microphone / audio capture stream via the injected `AudioInputDriver` and return its input stream id.
+pub fn AudioHost::open_input_stream(
+  self : AudioHost,
+  sample_rate : Double,
+  channels : Int32,
+) -> Int32 {
+  try {
+    let stream = self.input_driver.open_input_stream(sample_rate, channels, 256)
+    stream.start()
+    let id = self.next_input_id
+    self.next_input_id += 1
+    self.input_streams.set(id, stream)
+    self.registry.ok()
+    id
+  } catch {
+    e => {
+      self.registry.fail("\{e}")
+      -1
+    }
+  }
+}
+
+///|
+/// Close and release a previously opened audio capture stream.
+pub fn AudioHost::close_input_stream(
+  self : AudioHost,
+  input_id : Int32,
+) -> Int32 {
+  match self.input_streams.get(input_id) {
+    Some(s) => {
+      s.close()
+      self.input_streams.remove(input_id)
+      self.registry.ok()
+      0
+    }
+    None => -1
+  }
+}
+
+///|
+/// Create a `MediaStreamAudioSourceNode` in `ctx_id` pulling from `input_id`.
+pub fn AudioHost::create_media_stream_source_node(
+  self : AudioHost,
+  ctx_id : Int32,
+  input_id : Int32,
+) -> Int32 {
+  match self.input_streams.get(input_id) {
+    Some(stream) =>
+      self.registry.create_media_stream_source_node(ctx_id, stream)
+    None => {
+      self.registry.fail("unknown audio input stream \{input_id}")
+      -1
+    }
+  }
+}
+
+///|
+/// Set or clear a `WaveShaperNode` transfer curve encoded as little-endian float32 bytes.
+pub fn AudioHost::set_wave_shaper_curve(
+  self : AudioHost,
+  ctx_id : Int32,
+  node_id : Int32,
+  curve_f32_le : BytesView,
+) -> Int32 {
+  self.registry.set_wave_shaper_curve(ctx_id, node_id, curve_f32_le)
 }
 
 ///|
@@ -1886,10 +2145,11 @@ pub fn AudioHost::pump_interleaved_f32_le(
 }
 
 ///|
-/// Pump up to `max_quanta_per_stream` quanta across all running live output streams.
+/// Pump up to `max_quanta_per_stream` quanta across all running live output streams,
+/// governed by each stream's adaptive jitter-shield watermark.
 pub fn AudioHost::pump_running_streams(
   self : AudioHost,
-  max_quanta_per_stream~ : Int32 = 8,
+  max_quanta_per_stream~ : Int32 = 32,
 ) -> Int32 {
   let mut total_frames = 0
   self.pump_ids_scratch.clear()
@@ -1900,12 +2160,28 @@ pub fn AudioHost::pump_running_streams(
     }
     if self.streams.get(ctx_id) is Some(stream) {
       let ch = self.registry.get_channels(ctx_id)
+      let sr = self.registry.get_sample_rate(ctx_id)
       let needed = RENDER_QUANTUM_FRAMES * (if ch > 0 { ch } else { 2 })
       if self.pump_buf.length() < needed {
         self.pump_buf = FixedArray::make(needed, Float::from_double(0.0))
       }
+      let wm = match self.watermarks.get(ctx_id) {
+        Some(w) => w
+        None => {
+          let w = AdaptiveWatermark::new(sr, 0.040)
+          self.watermarks.set(ctx_id, w)
+          w
+        }
+      }
+      let cur_buf = stream.buffered_frames()
+      let limit_quanta = wm.compute_quanta(
+        cur_buf,
+        stream.available_write_frames(),
+        max_quanta_per_stream,
+      )
+      let mut pushed = 0
       let mut q = 0
-      while q < max_quanta_per_stream &&
+      while q < limit_quanta &&
             stream.available_write_frames() >= RENDER_QUANTUM_FRAMES {
         let rendered = self.registry.pump_quantum_f32(ctx_id, self.pump_buf)
         if rendered <= 0 {
@@ -1915,9 +2191,11 @@ pub fn AudioHost::pump_running_streams(
         if wrote <= 0 {
           break
         }
+        pushed += wrote
         total_frames += wrote
         q += 1
       }
+      wm.record_pushed(cur_buf, pushed)
     }
   }
   total_frames
@@ -1946,6 +2224,15 @@ pub fn AudioHost::close_all(self : AudioHost) -> Unit {
     }
     self.streams.remove(id)
   }
+  let in_ids : Array[Int32] = []
+  self.input_streams.each(fn(k, _v) { in_ids.push(k) })
+  for id in in_ids {
+    if self.input_streams.get(id) is Some(s) {
+      s.close()
+    }
+    self.input_streams.remove(id)
+  }
+  self.watermarks.clear()
   self.live_ctx_ids.clear()
   self.registry.close_all()
 }

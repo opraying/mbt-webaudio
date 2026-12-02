@@ -51,3 +51,34 @@ test "WebAudioWin32: Win32AudioBackend mock driver pumps AudioContext" {
   }
   ctx.close_sync()
 }
+
+///|
+test "WebAudioWin32: Win32AudioCodec and Win32AudioInputDriver mock capture" {
+  let codec = @WebAudioWin32.Win32AudioCodec::new()
+  assert_eq(codec.codec_backend_name(), "win32-mediafoundation")
+  let buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=64,
+    sample_rate=48000.0,
+  )
+  buf.get_channel_data(0)[0] = Float::from_double(0.5)
+  let wav = @WebAudio.encode_audio_buffer_wav(buf)
+  let dec = codec.decode_audio_bytes(wav[:])
+  assert_eq(dec.length(), 64)
+  assert_eq(dec.number_of_channels(), 1)
+
+  let in_drv = @WebAudioWin32.Win32AudioInputDriver::new(mock=true)
+  let mic = in_drv.open_input_stream(48000.0, 1, 256)
+  mic.start()
+  match in_drv.last_stream() {
+    Some(s) => {
+      let src = FixedArray::make(128, Float::from_double(0.3))
+      assert_eq(s.inject_mock_samples(src), 128)
+    }
+    None => fail("expected Win32AudioInputStream")
+  }
+  let out = FixedArray::make(128, Float::from_double(0.0))
+  assert_eq(mic.pull_f32_samples(out, 128), 128)
+  assert_true((out[0].to_double() - 0.3).abs() < 1.0e-5)
+  mic.close()
+}

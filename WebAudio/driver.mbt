@@ -23,6 +23,8 @@ pub(open) trait AudioOutputStreamHandle {
   fn push_f32_samples(Self, samples : FixedArray[Float], frame_count : Int32) -> Int32
   /// Return the number of sample frames that can currently be pushed without blocking.
   fn available_write_frames(Self) -> Int32
+  /// Return the number of sample frames currently queued in the output buffer awaiting playback.
+  fn buffered_frames(Self) -> Int32
   /// Return hardware/stream playback clock time in seconds.
   fn current_time_seconds(Self) -> Double
   /// Return estimated output latency in seconds.
@@ -124,6 +126,13 @@ pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn push_f32_samp
 
 ///|
 pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn available_write_frames(
+  _self,
+) {
+  0
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn buffered_frames(
   _self,
 ) {
   0
@@ -323,6 +332,13 @@ pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn available_
 }
 
 ///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn buffered_frames(
+  _self,
+) {
+  0
+}
+
+///|
 pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn current_time_seconds(
   self,
 ) {
@@ -399,35 +415,202 @@ pub impl AudioOutputDriver for CaptureAudioOutputDriver with fn open_stream(
 // ============================================================================
 
 ///|
+priv struct AdaptiveWatermark {
+  mut base_target_frames : Int32
+  mut dyn_target_frames : Int32
+  mut prev_buffered : Int32
+  mut has_prev : Bool
+}
+
+///|
+fn AdaptiveWatermark::new(
+  sample_rate : Double,
+  target_sec : Double,
+) -> AdaptiveWatermark {
+  let base = watermark_frames_for(sample_rate, target_sec)
+  {
+    base_target_frames: base,
+    dyn_target_frames: base,
+    prev_buffered: 0,
+    has_prev: false,
+  }
+}
+
+///|
+fn watermark_frames_for(sample_rate : Double, target_sec : Double) -> Int32 {
+  let sr = if sample_rate > 0.0 { sample_rate } else { 48000.0 }
+  let sec = clamp_d(
+    if is_finite_d(target_sec) {
+      target_sec
+    } else {
+      0.040
+    },
+    0.010,
+    0.500,
+  )
+  let raw = (sr * sec).round().to_int()
+  if raw < RENDER_QUANTUM_FRAMES * 2 {
+    RENDER_QUANTUM_FRAMES * 2
+  } else if raw > 24576 {
+    24576
+  } else {
+    raw
+  }
+}
+
+///|
+fn AdaptiveWatermark::set_target_seconds(
+  self : AdaptiveWatermark,
+  sample_rate : Double,
+  target_sec : Double,
+) -> Unit {
+  let base = watermark_frames_for(sample_rate, target_sec)
+  self.base_target_frames = base
+  if self.dyn_target_frames < base {
+    self.dyn_target_frames = base
+  }
+}
+
+///|
+fn AdaptiveWatermark::compute_quanta(
+  self : AdaptiveWatermark,
+  cur_buffered : Int32,
+  avail_write : Int32,
+  max_quanta : Int32,
+) -> Int32 {
+  if max_quanta <= 0 || avail_write < RENDER_QUANTUM_FRAMES {
+    return 0
+  }
+  if self.has_prev {
+    let drained = if self.prev_buffered > cur_buffered {
+      self.prev_buffered - cur_buffered
+    } else {
+      0
+    }
+    let spike_threshold = self.base_target_frames / 2
+    if drained > spike_threshold ||
+      (cur_buffered <= RENDER_QUANTUM_FRAMES * 2 && drained > 0) {
+      let mut expanded = drained * 2 + 512
+      if expanded > 24576 {
+        expanded = 24576
+      }
+      if expanded > self.dyn_target_frames {
+        self.dyn_target_frames = expanded
+      }
+    } else if self.dyn_target_frames > self.base_target_frames {
+      let decayed = self.dyn_target_frames - 64
+      self.dyn_target_frames = if decayed < self.base_target_frames {
+        self.base_target_frames
+      } else {
+        decayed
+      }
+    }
+  }
+  let deficit = self.dyn_target_frames - cur_buffered
+  if deficit <= 0 {
+    self.prev_buffered = cur_buffered
+    self.has_prev = true
+    return 0
+  }
+  let want_quanta = (deficit + RENDER_QUANTUM_FRAMES - 1) /
+    RENDER_QUANTUM_FRAMES
+  let cap_quanta = avail_write / RENDER_QUANTUM_FRAMES
+  let mut q = if want_quanta < max_quanta { want_quanta } else { max_quanta }
+  if q > cap_quanta {
+    q = cap_quanta
+  }
+  q
+}
+
+///|
+fn AdaptiveWatermark::record_pushed(
+  self : AdaptiveWatermark,
+  cur_buffered : Int32,
+  pushed_frames : Int32,
+) -> Unit {
+  self.prev_buffered = cur_buffered + pushed_frames
+  self.has_prev = true
+}
+
+///|
 priv struct SoftwareCtxSlot {
   graph : AudioGraph
   offline_length : Int32
   stream : &AudioOutputStreamHandle?
   mut rendered : Bool
   mut pump_buf : FixedArray[Float]
+  watermark : AdaptiveWatermark
+  mut watermark_enabled : Bool
 }
 
 ///|
 /// Pure-MoonBit W3C `AudioBackend` executing 128-frame DSP graphs (`AudioGraph`)
-/// and pumping live contexts into any `&AudioOutputDriver`.
+/// and pumping live contexts into any `&AudioOutputDriver`, decoding compressed
+/// audio via `&AudioCodecDriver`, and capturing microphone input via `&AudioInputDriver`.
 pub struct SoftwareAudioBackend {
   priv driver : &AudioOutputDriver
+  priv codec : &AudioCodecDriver
+  priv input_driver : &AudioInputDriver
   priv contexts : Map[Int32, SoftwareCtxSlot]
   priv mut next_id : Int32
 }
 
 ///|
-/// Create a `SoftwareAudioBackend` backed by `driver`.
+/// Create a `SoftwareAudioBackend` backed by `driver` (with optional `codec` and `input_driver`).
 pub fn SoftwareAudioBackend::new(
   driver : &AudioOutputDriver,
+  codec? : &AudioCodecDriver,
+  input_driver? : &AudioInputDriver,
 ) -> SoftwareAudioBackend {
-  { driver, contexts: Map([]), next_id: 1, }
+  let c : &AudioCodecDriver = match codec {
+    Some(x) => x
+    None => WavAudioCodecDriver::new()
+  }
+  let inp : &AudioInputDriver = match input_driver {
+    Some(x) => x
+    None => NullAudioInputDriver::new()
+  }
+  { driver, codec: c, input_driver: inp, contexts: Map([]), next_id: 1, }
 }
 
 ///|
 /// Create a headless `SoftwareAudioBackend` backed by `CaptureAudioOutputDriver`.
-pub fn SoftwareAudioBackend::headless() -> SoftwareAudioBackend {
-  SoftwareAudioBackend::new(CaptureAudioOutputDriver::new())
+pub fn SoftwareAudioBackend::headless(
+  codec? : &AudioCodecDriver,
+  input_driver? : &AudioInputDriver,
+) -> SoftwareAudioBackend {
+  SoftwareAudioBackend::new(
+    CaptureAudioOutputDriver::new(),
+    codec?,
+    input_driver?,
+  )
+}
+
+///|
+/// Return the injected codec driver backend name.
+pub fn SoftwareAudioBackend::codec_backend_name(
+  self : SoftwareAudioBackend,
+) -> String {
+  self.codec.codec_backend_name()
+}
+
+///|
+/// Return the injected input driver backend name.
+pub fn SoftwareAudioBackend::input_backend_name(
+  self : SoftwareAudioBackend,
+) -> String {
+  self.input_driver.input_backend_name()
+}
+
+///|
+/// Open a microphone / audio capture stream via the injected `AudioInputDriver`.
+pub fn SoftwareAudioBackend::open_input_stream(
+  self : SoftwareAudioBackend,
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+  frames_per_buffer~ : Int32 = 256,
+) -> &AudioInputStreamHandle raise AudioError {
+  self.input_driver.open_input_stream(sample_rate, channels, frames_per_buffer)
 }
 
 ///|
@@ -490,6 +673,8 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_live_context(
       RENDER_QUANTUM_FRAMES * channels,
       Float::from_double(0.0),
     ),
+    watermark: AdaptiveWatermark::new(sample_rate, 0.040),
+    watermark_enabled: false,
   })
   id
 }
@@ -514,6 +699,8 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_offline_context(
     stream: None,
     rendered: false,
     pump_buf: [],
+    watermark: AdaptiveWatermark::new(sample_rate, 0.040),
+    watermark_enabled: false,
   })
   id
 }
@@ -625,15 +812,11 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_destination_id(
 }
 
 ///|
-pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
-  self,
-  ctx_id,
-  max_quanta,
-) {
-  let slot = match self.slot_of(ctx_id) {
-    Some(s) => s
-    None => return 0
-  }
+fn SoftwareAudioBackend::pump_slot(
+  slot : SoftwareCtxSlot,
+  max_quanta : Int32,
+  use_watermark : Bool,
+) -> Int32 {
   if slot.graph.state() != Running {
     return 0
   }
@@ -645,8 +828,18 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
   }
   match slot.stream {
     Some(st) => {
+      let cur_buf = st.buffered_frames()
+      let limit_quanta = if use_watermark {
+        slot.watermark.compute_quanta(
+          cur_buf,
+          st.available_write_frames(),
+          max_quanta,
+        )
+      } else {
+        max_quanta
+      }
       let mut q = 0
-      while q < max_quanta &&
+      while q < limit_quanta &&
             st.available_write_frames() >= RENDER_QUANTUM_FRAMES {
         let rendered = slot.graph.render_quantum_interleaved_f32(slot.pump_buf) catch {
           _ => 0
@@ -661,6 +854,9 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
         total += wrote
         q += 1
       }
+      if use_watermark {
+        slot.watermark.record_pushed(cur_buf, total)
+      }
     }
     None =>
       for _q = 0; _q < max_quanta; _q = _q + 1 {
@@ -671,6 +867,61 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
       }
   }
   total
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
+  self,
+  ctx_id,
+  max_quanta,
+) {
+  let slot = match self.slot_of(ctx_id) {
+    Some(s) => s
+    None => return 0
+  }
+  SoftwareAudioBackend::pump_slot(slot, max_quanta, slot.watermark_enabled)
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_pump_adaptive(
+  self,
+  ctx_id,
+  max_quanta,
+) {
+  let slot = match self.slot_of(ctx_id) {
+    Some(s) => s
+    None => return 0
+  }
+  SoftwareAudioBackend::pump_slot(slot, max_quanta, true)
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_set_latency_hint(
+  self,
+  ctx_id,
+  hint,
+) {
+  if self.slot_of(ctx_id) is Some(slot) {
+    slot.watermark.set_target_seconds(
+      slot.graph.sample_rate(),
+      hint.target_latency_seconds(),
+    )
+    slot.watermark_enabled = true
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_decode_audio_data_sync(
+  self,
+  ctx_id,
+  data,
+) {
+  let target_sr = match self.slot_of(ctx_id) {
+    Some(s) => s.graph.sample_rate()
+    None => 48000.0
+  }
+  let decoded = self.codec.decode_audio_bytes(data)
+  decoded.resample(target_sr)
 }
 
 ///|
@@ -774,7 +1025,7 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_decode_audio_data
     None => 48000.0
   }
   try {
-    let decoded = decode_wav_bytes(data)
+    let decoded = self.codec.decode_audio_bytes(data)
     let resampled = decoded.resample(target_sr)
     on_ok(resampled)
   } catch {
@@ -945,6 +1196,18 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_channel_merger(
 ) {
   match self.slot_of(ctx_id) {
     Some(s) => AudioBackend::create_channel_merger(s.graph, 0, n)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_media_stream_source(
+  self,
+  ctx_id,
+  stream,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_media_stream_source(s.graph, 0, stream)
     None => raise InvalidState("unknown context \{ctx_id}")
   }
 }

@@ -461,18 +461,52 @@ fn AudioGraph::process_buffer_source(
     let pos = st.read_pos
     let idx0 = pos.floor().to_int()
     let frac = pos - idx0.to_double()
-    let idx1 = if idx0 + 1 < buf_len {
-      idx0 + 1
-    } else if valid_loop {
-      loop_s.floor().to_int()
+    if frac == 0.0 {
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = buf.channels[c][idx0].to_double()
+      }
     } else {
-      buf_len - 1
-    }
-    for c = 0; c < ch; c = c + 1 {
-      let plane = buf.channels[c]
-      let s0 = plane[idx0].to_double()
-      let s1 = plane[idx1].to_double()
-      node.out_buf[c][i] = s0 + (s1 - s0) * frac
+      let (idx_m1, idx1, idx2) = if valid_loop {
+        let ls = loop_s.floor().to_int()
+        let le_raw = loop_e.floor().to_int()
+        let le = if le_raw > ls { le_raw } else { ls + 1 }
+        let span = le - ls
+        let wrap = fn(k : Int32) -> Int32 {
+          let mut r = (k - ls) % span
+          if r < 0 {
+            r += span
+          }
+          let idx = ls + r
+          if idx >= buf_len {
+            buf_len - 1
+          } else {
+            idx
+          }
+        }
+        (wrap(idx0 - 1), wrap(idx0 + 1), wrap(idx0 + 2))
+      } else {
+        let clamp_idx = fn(k : Int32) -> Int32 {
+          if k < 0 {
+            0
+          } else if k >= buf_len {
+            buf_len - 1
+          } else {
+            k
+          }
+        }
+        (clamp_idx(idx0 - 1), clamp_idx(idx0 + 1), clamp_idx(idx0 + 2))
+      }
+      for c = 0; c < ch; c = c + 1 {
+        let plane = buf.channels[c]
+        let ym1 = plane[idx_m1].to_double()
+        let y0 = plane[idx0].to_double()
+        let y1 = plane[idx1].to_double()
+        let y2 = plane[idx2].to_double()
+        let c1 = 0.5 * (y1 - ym1)
+        let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
+        let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
+        node.out_buf[c][i] = ((c3 * frac + c2) * frac + c1) * frac + y0
+      }
     }
 
     let pr = if detune_const {
@@ -495,5 +529,131 @@ fn AudioGraph::process_buffer_source(
     ) {
     st.ended = true
     self.ended_sources.push(node_id)
+  }
+}
+
+///|
+priv struct MediaStreamSourceState {
+  input : &AudioInputStreamHandle
+  in_sr : Double
+  in_ch : Int32
+  mut pull_scratch : FixedArray[Float]
+  mut ring : FixedArray[Float]
+  mut ring_frames : Int32
+  mut read_pos : Double
+}
+
+///|
+fn AudioGraph::process_media_stream_source(
+  self : AudioGraph,
+  node : NodeRecord,
+  st : MediaStreamSourceState,
+) -> Unit {
+  let ch = if st.in_ch < 1 { 1 } else { st.in_ch }
+  if node.out_buf.length() != ch {
+    node.out_buf = alloc_planar(ch)
+  }
+  let ratio = if self.sample_rate > 0.0 && st.in_sr > 0.0 {
+    st.in_sr / self.sample_rate
+  } else {
+    1.0
+  }
+  let need_in = (RENDER_QUANTUM_FRAMES.to_double() * ratio).ceil().to_int() + 4
+  // Compact already-consumed frames before pulling new capture frames
+  let consumed = st.read_pos.floor().to_int()
+  if consumed > 0 {
+    if consumed >= st.ring_frames {
+      st.ring_frames = 0
+      st.read_pos = 0.0
+    } else {
+      let rem = st.ring_frames - consumed
+      for f = 0; f < rem; f = f + 1 {
+        let src_base = (consumed + f) * ch
+        let dst_base = f * ch
+        for c = 0; c < ch; c = c + 1 {
+          st.ring[dst_base + c] = st.ring[src_base + c]
+        }
+      }
+      st.ring_frames = rem
+      st.read_pos -= consumed.to_double()
+    }
+  }
+  let deficit = need_in - st.ring_frames
+  if deficit > 0 {
+    let want_samples = deficit * ch
+    if st.pull_scratch.length() < want_samples {
+      st.pull_scratch = FixedArray::make(want_samples, Float::from_double(0.0))
+    }
+    let got = st.input.pull_f32_samples(st.pull_scratch, deficit)
+    if got > 0 {
+      let new_total = st.ring_frames + got
+      let req_cap = new_total * ch
+      if st.ring.length() < req_cap {
+        let next_cap = if req_cap < 1024 * ch { 1024 * ch } else { req_cap * 2 }
+        let grown = FixedArray::make(next_cap, Float::from_double(0.0))
+        let old_samples = st.ring_frames * ch
+        for k = 0; k < old_samples; k = k + 1 {
+          grown[k] = st.ring[k]
+        }
+        st.ring = grown
+      }
+      let dst_off = st.ring_frames * ch
+      let got_samples = got * ch
+      for k = 0; k < got_samples; k = k + 1 {
+        st.ring[dst_off + k] = st.pull_scratch[k]
+      }
+      st.ring_frames = new_total
+    }
+  }
+  let avail = st.ring_frames
+  if avail <= 0 {
+    clear_planar(node.out_buf)
+    return
+  }
+  if (ratio - 1.0).abs() <= 1.0e-6 {
+    let start_f = st.read_pos.floor().to_int()
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      let idx = start_f + i
+      if idx >= 0 && idx < avail {
+        let base = idx * ch
+        for c = 0; c < ch; c = c + 1 {
+          node.out_buf[c][i] = st.ring[base + c].to_double()
+        }
+      } else {
+        for c = 0; c < ch; c = c + 1 {
+          node.out_buf[c][i] = 0.0
+        }
+      }
+    }
+    let adv = if RENDER_QUANTUM_FRAMES < avail - start_f {
+      RENDER_QUANTUM_FRAMES
+    } else {
+      avail - start_f
+    }
+    if adv > 0 {
+      st.read_pos += adv.to_double()
+    }
+  } else {
+    let max_idx = avail - 1
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      let pos = st.read_pos
+      let i0 = pos.floor().to_int()
+      if i0 >= avail {
+        for c = 0; c < ch; c = c + 1 {
+          node.out_buf[c][i] = 0.0
+        }
+        continue
+      }
+      let frac = pos - i0.to_double()
+      let i1 = if i0 + 1 <= max_idx { i0 + 1 } else { max_idx }
+      let b0 = i0 * ch
+      let b1 = i1 * ch
+      for c = 0; c < ch; c = c + 1 {
+        let s0 = st.ring[b0 + c].to_double()
+        let s1 = st.ring[b1 + c].to_double()
+        node.out_buf[c][i] = s0 + (s1 - s0) * frac
+      }
+      st.read_pos += ratio
+    }
   }
 }

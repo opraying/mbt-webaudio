@@ -49,3 +49,64 @@ test "WebAudio: global bridge_* functions render offline audio" {
   assert_eq(@WebAudio.bridge_get_state(ctx), 2)
   assert_eq(@WebAudio.bridge_destroy_context(ctx), 0)
 }
+
+///|
+test "WebAudio: AudioHost input stream, WaveShaper curve, and Panner model props" {
+  let out_drv = @WebAudio.CaptureAudioOutputDriver::new()
+  let in_drv = @WebAudio.LoopbackAudioInputDriver::new()
+  let host = @WebAudio.AudioHost::new(out_drv, input_driver=in_drv)
+  assert_true(host.is_input_supported())
+  assert_eq(host.input_backend_name(), "loopback")
+  assert_eq(host.codec_backend_name(), "wav")
+
+  let ctx = host.create_context(48000.0, 1, 0)
+  assert_eq(host.set_target_latency_seconds(ctx, 0.040), 0)
+
+  // Open input stream and inject 256 samples of 0.5 DC
+  let in_id = host.open_input_stream(48000.0, 1)
+  assert_true(in_id > 0)
+  match in_drv.last_stream() {
+    Some(lb) => {
+      let dc = FixedArray::make(256, Float::from_double(0.5))
+      assert_eq(lb.inject_samples(dc), 256)
+    }
+    None => abort("expected loopback stream")
+  }
+  // Test kind=15 dispatch on AudioHost::create_node
+  let mic_node = host.create_node(ctx, 15, in_id.to_double(), 0.0, "")
+  assert_true(mic_node > 0)
+
+  // Route through WaveShaper (inverting curve [-1, 1] -> [1, -1]) + Panner
+  let shaper = host.create_node(ctx, 12, 0.0, 0.0, "")
+  let curve_bytes = Bytes::from_array([
+    0x00, 0x00, 0x80, 0x3F, // +1.0f
+     0x00, 0x00, 0x80, 0xBF, // -1.0f
+  ])
+  assert_eq(host.set_wave_shaper_curve(ctx, shaper, curve_bytes[:]), 0)
+
+  let panner = host.create_node(ctx, 14, 0.0, 0.0, "")
+  assert_eq(host.set_node_prop_str(ctx, panner, "panningModel", "HRTF"), 0)
+  assert_eq(host.get_node_prop_str(ctx, panner, "panningModel"), "HRTF")
+  assert_eq(
+    host.set_node_prop_str(ctx, panner, "distanceModel", "exponential"),
+    0,
+  )
+  assert_eq(host.get_node_prop_str(ctx, panner, "distanceModel"), "exponential")
+
+  let dest = host.destination_node_id(ctx)
+  assert_eq(host.connect_node(ctx, mic_node, shaper, 0, 0), 0)
+  assert_eq(host.connect_node(ctx, shaper, dest, 0, 0), 0)
+
+  let pushed = host.pump_running_streams(max_quanta_per_stream=2)
+  assert_eq(pushed, 256)
+  match out_drv.last_stream() {
+    Some(cap) => {
+      let samples = cap.captured_samples()
+      // Input +0.5 mapped linearly through [+1.0, -1.0] curve -> -0.5
+      assert_true((samples[10].to_double() + 0.5).abs() < 0.05)
+    }
+    None => abort("expected capture output")
+  }
+  assert_eq(host.close_input_stream(in_id), 0)
+  host.close_all()
+}

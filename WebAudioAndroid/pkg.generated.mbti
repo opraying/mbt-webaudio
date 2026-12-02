@@ -17,11 +17,20 @@ pub struct AndroidAudioBackend {
   // private fields
 }
 pub fn AndroidAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn AndroidAudioBackend::codec(Self) -> AndroidAudioCodec
 pub fn AndroidAudioBackend::driver(Self) -> AndroidAudioDriver
 pub fn AndroidAudioBackend::hardware_backend_name(Self) -> String
+pub fn AndroidAudioBackend::input_driver(Self) -> AndroidAudioInputDriver
 pub fn AndroidAudioBackend::last_stream(Self) -> AndroidAudioStream?
 pub fn AndroidAudioBackend::new(low_latency? : Bool) -> Self
 pub fn AndroidAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct AndroidAudioCodec {
+}
+pub fn AndroidAudioCodec::codec_backend_name(Self) -> String
+pub fn AndroidAudioCodec::decode_audio_bytes(Self, BytesView) -> @WebAudio.AudioBuffer raise @WebAudio.AudioError
+pub fn AndroidAudioCodec::new() -> Self
+pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec
 
 pub struct AndroidAudioDriver {
   // private fields
@@ -29,6 +38,24 @@ pub struct AndroidAudioDriver {
 pub fn AndroidAudioDriver::last_stream(Self) -> AndroidAudioStream?
 pub fn AndroidAudioDriver::new(low_latency? : Bool) -> Self
 pub impl @WebAudio.AudioOutputDriver for AndroidAudioDriver
+
+pub struct AndroidAudioInputDriver {
+  // private fields
+}
+pub fn AndroidAudioInputDriver::input_backend_name(Self) -> String
+pub fn AndroidAudioInputDriver::is_input_supported(Self) -> Bool
+pub fn AndroidAudioInputDriver::last_stream(Self) -> AndroidAudioInputStream?
+pub fn AndroidAudioInputDriver::new(offline? : Bool) -> Self
+pub fn AndroidAudioInputDriver::open_input_stream(Self, Double, Int32, Int32) -> &@WebAudio.AudioInputStreamHandle raise @WebAudio.AudioError
+pub impl @WebAudio.AudioInputDriver for AndroidAudioInputDriver
+
+pub struct AndroidAudioInputStream {
+  // private fields
+}
+pub fn AndroidAudioInputStream::inject_offline_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32
+pub fn AndroidAudioInputStream::open(sample_rate? : Double, channels? : Int32) -> Self raise @WebAudio.AudioError
+pub fn AndroidAudioInputStream::open_offline(sample_rate? : Double, channels? : Int32) -> Self
+pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream
 
 pub struct AndroidAudioStream {
   // private fields

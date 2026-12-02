@@ -258,6 +258,13 @@ pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn availabl
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn buffered_frames(
+  self,
+) {
+  self.buffered_frames()
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn current_time_seconds(
   self,
 ) {
@@ -348,9 +355,246 @@ pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver with fn open_stream(
 }
 
 ///|
-/// Linux W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with `LinuxAudioDriver`.
+/// Linux audio codec driver decoding WAV natively and MP3/AAC/M4A/FLAC/OGG/Opus
+/// via lazy-`dlopen` GStreamer 1.0 in `opraying/linux/Audio`.
+pub struct LinuxAudioCodec {}
+
+///|
+/// Create a `LinuxAudioCodec`.
+pub fn LinuxAudioCodec::new() -> LinuxAudioCodec {
+  LinuxAudioCodec::{ }
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for LinuxAudioCodec with fn codec_backend_name(
+  _self,
+) {
+  "linux-gstreamer"
+}
+
+///|
+pub impl @WebAudio.AudioCodecDriver for LinuxAudioCodec with fn decode_audio_bytes(
+  _self,
+  data,
+) {
+  let dec = @LinuxAudio.decode_audio_bytes(data) catch {
+    err =>
+      raise @WebAudio.AudioError::EncodingError(
+        "WebAudioLinux decode failed: \{err}",
+      )
+  }
+  @WebAudio.AudioBuffer::from_interleaved_f32(
+    dec.samples[:],
+    number_of_channels=dec.channels,
+    sample_rate=dec.sample_rate.to_double(),
+  )
+}
+
+///|
+pub extend LinuxAudioCodec with @WebAudio.AudioCodecDriver::{
+  codec_backend_name,
+  decode_audio_bytes,
+}
+
+///|
+/// Linux PulseAudio/ALSA/NullSink microphone capture stream wrapping `@LinuxAudio.AudioInputStream`.
+pub struct LinuxAudioInputStream {
+  priv inner : @LinuxAudio.AudioInputStream
+}
+
+///|
+/// Open a Linux float32 interleaved PCM audio capture stream.
+pub fn LinuxAudioInputStream::open(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 1,
+  buffer_frames~ : Int32 = 4096,
+  allow_null_fallback~ : Bool = true,
+  app_name~ : String = "opraying-webaudio",
+  stream_name~ : String = "capture",
+) -> LinuxAudioInputStream raise @WebAudio.AudioError {
+  let sr = if sample_rate < 8000.0 { 48000 } else { sample_rate.to_int() }
+  let inner = @LinuxAudio.AudioInputStream::open(
+    sample_rate=sr,
+    channels~,
+    buffer_frames~,
+    prefer_backend=@LinuxAudio.AudioBackend::Auto,
+    allow_null_fallback~,
+    app_name~,
+    stream_name~,
+  ) catch {
+    err => raise linux_audio_error("open_input", err)
+  }
+  { inner, }
+}
+
+///|
+/// Inject interleaved float32 samples into the Linux capture ring (NullSink / testing).
+pub fn LinuxAudioInputStream::inject_test_samples(
+  self : LinuxAudioInputStream,
+  samples : FixedArray[Float],
+  sample_count~ : Int32 = -1,
+) -> Int32 {
+  self.inner.inject_test_samples(samples, sample_count~)
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn start(
+  self,
+) {
+  if !self.inner.start() {
+    raise @WebAudio.AudioError::InvalidState("WebAudioLinux input start failed")
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn suspend(
+  self,
+) {
+  if !self.inner.suspend() {
+    raise @WebAudio.AudioError::InvalidState(
+      "WebAudioLinux input suspend failed",
+    )
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn resume_(
+  self,
+) {
+  if !self.inner.resume_() {
+    raise @WebAudio.AudioError::InvalidState(
+      "WebAudioLinux input resume failed",
+    )
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn close(
+  self,
+) {
+  self.inner.close()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn pull_f32_samples(
+  self,
+  out,
+  max_frames,
+) {
+  let ch = self.inner.channels()
+  if ch <= 0 || max_frames <= 0 {
+    return 0
+  }
+  self.inner.pull_f32_samples(out, max_samples=max_frames * ch)
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn available_read_frames(
+  self,
+) {
+  self.inner.available_frames()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn sample_rate(
+  self,
+) {
+  self.inner.sample_rate().to_double()
+}
+
+///|
+pub impl @WebAudio.AudioInputStreamHandle for LinuxAudioInputStream with fn channels(
+  self,
+) {
+  self.inner.channels()
+}
+
+///|
+/// Linux `AudioInputDriver` creating `LinuxAudioInputStream` instances.
+pub struct LinuxAudioInputDriver {
+  priv allow_null_fallback : Bool
+  priv app_name : String
+  priv streams : Array[LinuxAudioInputStream]
+}
+
+///|
+/// Create a `LinuxAudioInputDriver`.
+pub fn LinuxAudioInputDriver::new(
+  allow_null_fallback~ : Bool = true,
+  app_name~ : String = "opraying-webaudio",
+) -> LinuxAudioInputDriver {
+  { allow_null_fallback, app_name, streams: [], }
+}
+
+///|
+/// Return the most recently opened `LinuxAudioInputStream`, if any.
+pub fn LinuxAudioInputDriver::last_stream(
+  self : LinuxAudioInputDriver,
+) -> LinuxAudioInputStream? {
+  if self.streams.is_empty() {
+    None
+  } else {
+    Some(self.streams[self.streams.length() - 1])
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for LinuxAudioInputDriver with fn is_input_supported(
+  _self,
+) {
+  true
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for LinuxAudioInputDriver with fn input_backend_name(
+  _self,
+) {
+  if is_pulse_available() {
+    "pulseaudio"
+  } else if is_alsa_available() {
+    "alsa"
+  } else {
+    "linux-null"
+  }
+}
+
+///|
+pub impl @WebAudio.AudioInputDriver for LinuxAudioInputDriver with fn open_input_stream(
+  self,
+  sample_rate,
+  channels,
+  frames_per_buffer,
+) {
+  let buffer_frames = if frames_per_buffer * 4 < 4096 {
+    4096
+  } else {
+    frames_per_buffer * 4
+  }
+  let s = LinuxAudioInputStream::open(
+    sample_rate~,
+    channels~,
+    buffer_frames~,
+    allow_null_fallback=self.allow_null_fallback,
+    app_name=self.app_name,
+  )
+  self.streams.push(s)
+  s
+}
+
+///|
+pub extend LinuxAudioInputDriver with @WebAudio.AudioInputDriver::{
+  is_input_supported,
+  input_backend_name,
+  open_input_stream,
+}
+
+///|
+/// Linux W3C Web Audio backend pairing `@WebAudio.SoftwareAudioBackend` with
+/// `LinuxAudioDriver`, `LinuxAudioCodec`, and `LinuxAudioInputDriver`.
 pub struct LinuxAudioBackend {
   priv driver : LinuxAudioDriver
+  priv codec : LinuxAudioCodec
+  priv input_driver : LinuxAudioInputDriver
   priv inner : @WebAudio.SoftwareAudioBackend
 }
 
@@ -360,8 +604,24 @@ pub fn LinuxAudioBackend::new(
   allow_null_fallback~ : Bool = true,
 ) -> LinuxAudioBackend {
   let driver = LinuxAudioDriver::new(allow_null_fallback~)
-  let inner = @WebAudio.SoftwareAudioBackend::new(driver)
-  { driver, inner, }
+  let codec = LinuxAudioCodec::new()
+  let input_driver = LinuxAudioInputDriver::new(allow_null_fallback~)
+  let inner = @WebAudio.SoftwareAudioBackend::new(driver, codec~, input_driver~)
+  { driver, codec, input_driver, inner, }
+}
+
+///|
+/// Return the underlying `LinuxAudioCodec`.
+pub fn LinuxAudioBackend::codec(self : LinuxAudioBackend) -> LinuxAudioCodec {
+  self.codec
+}
+
+///|
+/// Return the underlying `LinuxAudioInputDriver`.
+pub fn LinuxAudioBackend::input_driver(
+  self : LinuxAudioBackend,
+) -> LinuxAudioInputDriver {
+  self.input_driver
 }
 
 ///|
@@ -410,5 +670,11 @@ pub fn default_audio_context(
   allow_null_fallback~ : Bool = true,
 ) -> @WebAudio.AudioContext raise @WebAudio.AudioError {
   let driver = LinuxAudioDriver::new(allow_null_fallback~)
-  @WebAudio.AudioContext::new(sample_rate~, channels~, driver~)
+  @WebAudio.AudioContext::new(
+    sample_rate~,
+    channels~,
+    driver~,
+    codec=LinuxAudioCodec::new(),
+    input_driver=LinuxAudioInputDriver::new(allow_null_fallback~),
+  )
 }

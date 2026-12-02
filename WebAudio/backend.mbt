@@ -39,6 +39,12 @@ pub(open) trait AudioBackend {
   fn context_destination_id(Self, ctx_id : Int32) -> Int32
   /// Pump up to `max_quanta` render quanta to live output hardware (returns frames written).
   fn context_pump(Self, ctx_id : Int32, max_quanta : Int32) -> Int32
+  /// Pump live output hardware guided by the adaptive jitter-shield watermark (returns frames written).
+  fn context_pump_adaptive(Self, ctx_id : Int32, max_quanta : Int32) -> Int32
+  /// Configure the W3C latency hint category for adaptive jitter-shield buffering.
+  fn context_set_latency_hint(Self, ctx_id : Int32, hint : AudioLatencyCategory) -> Unit
+  /// Synchronously decode encoded audio bytes into an `AudioBuffer` resampled to context sample rate.
+  fn context_decode_audio_data_sync(Self, ctx_id : Int32, data : BytesView) -> AudioBuffer raise AudioError
   /// Transition a context to `Suspended`, `Running`, or `Closed` (async callback).
   fn context_set_state_cb(
     Self,
@@ -99,6 +105,12 @@ pub(open) trait AudioBackend {
   fn create_channel_splitter(Self, ctx_id : Int32, number_of_outputs : Int32) -> Int32 raise AudioError
   /// Create a `ChannelMergerNode` with `number_of_inputs` and return its `node_id`.
   fn create_channel_merger(Self, ctx_id : Int32, number_of_inputs : Int32) -> Int32 raise AudioError
+  /// Create a `MediaStreamAudioSourceNode` pulling from `stream` and return its `node_id`.
+  fn create_media_stream_source(
+    Self,
+    ctx_id : Int32,
+    stream : &AudioInputStreamHandle,
+  ) -> Int32 raise AudioError
 
   // Graph routing & AudioNode config
   /// Connect `(src_id, output)` to `(dst_id, input)`.
