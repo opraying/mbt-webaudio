@@ -1,0 +1,11 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/webaudio/WebAudioBrowser",
+  "opraying/webaudio_conformance" @conf,
+}
+
+supported_targets = "js"
+
+options(
+  "is-main": true,
+)

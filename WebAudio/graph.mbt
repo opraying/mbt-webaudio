@@ -1,0 +1,2653 @@
+///|
+/// - **Overlay**: c-procedural
+///
+/// Pure-MoonBit W3C Web Audio 1.1 128-frame DSP graph engine (`AudioGraph`),
+/// implementing `AudioBackend` directly with multi-port indexed routing and
+/// W3C §1.4 cycle-safe feedback delay handling.
+
+///|
+priv struct NodeEdge {
+  src_id : Int32
+  src_output : Int32
+  dst_id : Int32
+  dst_input : Int32
+}
+
+///|
+priv enum NodeKind {
+  Dest
+  Gain(GainState)
+  Constant(ConstantSourceState)
+  Osc(OscState)
+  BufferSource(BufferSourceState)
+  Biquad(BiquadState)
+  Iir(IirState)
+  Delay(DelayState)
+  WaveShaper(WaveShaperState)
+  Convolver(ConvolverState)
+  StereoPanner(StereoPannerState)
+  Panner3D(Panner3DState)
+  Compressor(CompressorState)
+  Analyser(AnalyserState)
+  Splitter(SplitterState)
+  Merger(MergerState)
+}
+
+///|
+priv struct NodeRecord {
+  kind : NodeKind
+  inputs : Array[NodeEdge]
+  outputs : Array[NodeEdge]
+  param_outputs : Array[(Int32, Int32)] // (src_output, param_id)
+  mut channel_count : Int32
+  mut channel_count_mode : ChannelCountMode
+  mut channel_interpretation : ChannelInterpretation
+  mut out_buf : Array[FixedArray[Double]]
+  mut rendered_quantum : Int64
+  mut in_progress : Bool
+}
+
+///|
+/// Pure-MoonBit W3C Web Audio 1.1 DSP graph engine (`native + js`, zero FFI).
+pub struct AudioGraph {
+  priv sample_rate : Double
+  priv channels : Int32
+  priv mut ctx_state : AudioContextState
+  priv mut current_frame : Int64
+  priv mut quantum_seq : Int64
+  priv nodes : Array[NodeRecord]
+  priv params : Array[ParamState]
+  priv analyser_ids : Array[Int32]
+  priv listener_state : ListenerState
+}
+
+///|
+/// Construct a new `AudioGraph` (`sample_rate` in `3000..=384000`, `channels` in `1..=32`).
+pub fn AudioGraph::new(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 2,
+) -> AudioGraph raise AudioError {
+  if !is_finite_d(sample_rate) || sample_rate < 3000.0 || sample_rate > 384000.0 {
+    raise NotSupported(
+      "sample_rate must be in 3000..=384000 (got \{sample_rate})",
+    )
+  }
+  if channels < 1 || channels > 32 {
+    raise NotSupported("channels must be in 1..=32 (got \{channels})")
+  }
+  let big = 3.4028234663852886e38
+  let params : Array[ParamState] = []
+  let add_p = fn(def_v : Double) -> Int32 {
+    let idx = params.length()
+    params.push(ParamState::new(def_v, -big, big))
+    idx
+  }
+  let listener_state : ListenerState = {
+    pos_x: add_p(0.0),
+    pos_y: add_p(0.0),
+    pos_z: add_p(0.0),
+    fwd_x: add_p(0.0),
+    fwd_y: add_p(0.0),
+    fwd_z: add_p(-1.0),
+    up_x: add_p(0.0),
+    up_y: add_p(1.0),
+    up_z: add_p(0.0),
+  }
+  let g : AudioGraph = {
+    sample_rate,
+    channels,
+    ctx_state: Running,
+    current_frame: 0L,
+    quantum_seq: 0L,
+    nodes: [],
+    params,
+    analyser_ids: [],
+    listener_state,
+  }
+  ignore(
+    g.alloc_node(
+      Dest,
+      channel_count=channels,
+      channel_count_mode=Explicit,
+      out_channels=channels,
+    ),
+  )
+  g
+}
+
+///|
+/// Sample rate of the graph in Hz.
+pub fn AudioGraph::sample_rate(self : AudioGraph) -> Double {
+  self.sample_rate
+}
+
+///|
+/// Output channel count of the graph destination bus.
+pub fn AudioGraph::channels(self : AudioGraph) -> Int32 {
+  self.channels
+}
+
+///|
+/// Current lifecycle state (`Suspended`, `Running`, `Closed`).
+pub fn AudioGraph::state(self : AudioGraph) -> AudioContextState {
+  self.ctx_state
+}
+
+///|
+/// Transition from `Suspended` to `Running`.
+pub fn AudioGraph::resume_ctx(self : AudioGraph) -> Unit raise AudioError {
+  if self.ctx_state == Closed {
+    raise InvalidState("cannot resume a Closed AudioGraph")
+  }
+  self.ctx_state = Running
+}
+
+///|
+/// Transition from `Running` to `Suspended` (output becomes silence and clock pauses).
+pub fn AudioGraph::suspend_ctx(self : AudioGraph) -> Unit raise AudioError {
+  if self.ctx_state == Closed {
+    raise InvalidState("cannot suspend a Closed AudioGraph")
+  }
+  self.ctx_state = Suspended
+}
+
+///|
+/// Permanently close the graph.
+pub fn AudioGraph::close(self : AudioGraph) -> Unit {
+  self.ctx_state = Closed
+}
+
+///|
+/// Total rendered sample frames since creation.
+pub fn AudioGraph::current_frame(self : AudioGraph) -> Int64 {
+  self.current_frame
+}
+
+///|
+/// Current audio clock time in seconds (`current_frame / sample_rate`).
+pub fn AudioGraph::current_time(self : AudioGraph) -> Double {
+  self.current_frame.to_double() / self.sample_rate
+}
+
+///|
+/// Return the destination sink node (`id = 0`).
+pub fn AudioGraph::destination(self : AudioGraph) -> AudioDestinationNode {
+  { backend: self, ctx_id: 0, id: 0, }
+}
+
+///|
+/// Return the 3D spatial `AudioListener` belonging to this graph.
+pub fn AudioGraph::listener(self : AudioGraph) -> AudioListener {
+  AudioListener::make(self, 0)
+}
+
+///|
+/// Allocate a new `AudioBuffer`.
+pub fn AudioGraph::create_buffer(
+  self : AudioGraph,
+  number_of_channels : Int32,
+  length : Int32,
+  sample_rate : Double,
+) -> AudioBuffer raise AudioError {
+  ignore(self)
+  AudioBuffer::new(number_of_channels~, length~, sample_rate~)
+}
+
+///|
+/// Construct a `PeriodicWave` for use with `OscillatorNode::set_periodic_wave`.
+pub fn AudioGraph::create_periodic_wave(
+  self : AudioGraph,
+  real : ArrayView[Double],
+  imag : ArrayView[Double],
+  disable_normalization~ : Bool = false,
+) -> PeriodicWave raise AudioError {
+  ignore(self)
+  PeriodicWave::new(real, imag, disable_normalization~)
+}
+
+///|
+fn AudioGraph::alloc_param_id(
+  self : AudioGraph,
+  default_value : Double,
+  min_value : Double,
+  max_value : Double,
+  rate~ : AutomationRate = ARate,
+) -> Int32 {
+  let id = self.params.length()
+  self.params.push(ParamState::new(default_value, min_value, max_value, rate~))
+  id
+}
+
+///|
+fn AudioGraph::alloc_node(
+  self : AudioGraph,
+  kind : NodeKind,
+  channel_count~ : Int32 = 2,
+  channel_count_mode~ : ChannelCountMode = Max,
+  channel_interpretation~ : ChannelInterpretation = Speakers,
+  out_channels~ : Int32 = 2,
+) -> Int32 {
+  let id = self.nodes.length()
+  self.nodes.push({
+    kind,
+    inputs: [],
+    outputs: [],
+    param_outputs: [],
+    channel_count,
+    channel_count_mode,
+    channel_interpretation,
+    out_buf: alloc_planar(out_channels),
+    rendered_quantum: -1L,
+    in_progress: false,
+  })
+  id
+}
+
+///|
+fn AudioGraph::eval_param_block(
+  self : AudioGraph,
+  param_id : Int32,
+  out : FixedArray[Double],
+) -> Unit {
+  let st = self.params[param_id]
+  let sr = self.sample_rate
+  let frame0 = self.current_frame.to_double()
+  match st.rate {
+    KRate => {
+      let t0 = frame0 / sr
+      let base = eval_intrinsic_at(st, t0)
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        out[i] = base
+      }
+      if st.inputs.length() > 0 {
+        let mod_buf = FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0)
+        for edge in st.inputs {
+          let src_planar = self.pull_node_output(edge.src_id, edge.src_output)
+          downmix_mono(src_planar, mod_buf)
+          let m0 = mod_buf[0]
+          for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+            out[i] += m0
+          }
+        }
+      }
+    }
+    ARate => {
+      if st.events.length() == 0 {
+        let base = st.initial_value
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          out[i] = base
+        }
+      } else {
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          let t = (frame0 + i.to_double()) / sr
+          out[i] = eval_intrinsic_at(st, t)
+        }
+      }
+      if st.inputs.length() > 0 {
+        let mod_buf = FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0)
+        for edge in st.inputs {
+          let src_planar = self.pull_node_output(edge.src_id, edge.src_output)
+          downmix_mono(src_planar, mod_buf)
+          for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+            out[i] += mod_buf[i]
+          }
+        }
+      }
+    }
+  }
+  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    out[i] = clamp_d(out[i], st.min_value, st.max_value)
+  }
+}
+
+///|
+fn AudioGraph::pull_node_output(
+  self : AudioGraph,
+  node_id : Int32,
+  output_idx : Int32,
+) -> Array[FixedArray[Double]] {
+  let _ = self.pull_node(node_id)
+  let node = self.nodes[node_id]
+  match node.kind {
+    Splitter(st) =>
+      if output_idx >= 0 && output_idx < st.out_ports.length() {
+        st.out_ports[output_idx]
+      } else {
+        alloc_planar(1)
+      }
+    _ => node.out_buf
+  }
+}
+
+///|
+fn AudioGraph::pull_node(
+  self : AudioGraph,
+  node_id : Int32,
+) -> Array[FixedArray[Double]] {
+  let node = self.nodes[node_id]
+  if node.rendered_quantum == self.quantum_seq {
+    return node.out_buf
+  }
+  if node.in_progress {
+    match node.kind {
+      Delay(st) => {
+        if !st.in_cycle {
+          st.in_cycle = true
+          self.pre_read_delay(node, st)
+        }
+        return node.out_buf
+      }
+      _ => return alloc_planar(node.out_buf.length())
+    }
+  }
+  node.in_progress = true
+  match node.kind {
+    Osc(st) => self.process_osc(node, st)
+    Constant(st) => self.process_constant_source(node, st)
+    BufferSource(st) => self.process_buffer_source(node, st)
+    Merger(st) => self.process_merger(node, st)
+    _ => {
+      // Mix all incoming edges for single-input processing nodes
+      let mut max_in = 1
+      let pulled : Array[Array[FixedArray[Double]]] = []
+      for edge in node.inputs {
+        let buf = self.pull_node_output(edge.src_id, edge.src_output)
+        if buf.length() > max_in {
+          max_in = buf.length()
+        }
+        pulled.push(buf)
+      }
+      let eff_ch = computed_channel_count(
+        max_in,
+        node.channel_count,
+        node.channel_count_mode,
+      )
+      let mixed = alloc_planar(eff_ch)
+      for buf in pulled {
+        mix_into(buf, mixed, node.channel_interpretation)
+      }
+      match node.kind {
+        Dest => {
+          if node.out_buf.length() != eff_ch {
+            node.out_buf = alloc_planar(eff_ch)
+          }
+          for c = 0; c < eff_ch; c = c + 1 {
+            let s = mixed[c]
+            let d = node.out_buf[c]
+            for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+              d[i] = s[i]
+            }
+          }
+        }
+        Gain(st) => self.process_gain(node, st, mixed)
+        Biquad(st) => self.process_biquad(node, st, mixed)
+        Iir(st) => self.process_iir(node, st, mixed)
+        Delay(st) => self.process_delay(node, st, mixed)
+        WaveShaper(st) => self.process_wave_shaper(node, st, mixed)
+        Convolver(st) => self.process_convolver(node, st, mixed)
+        StereoPanner(st) => self.process_stereo_panner(node, st, mixed)
+        Panner3D(st) => self.process_panner_3d(node, st, mixed)
+        Compressor(st) => self.process_compressor(node, st, mixed)
+        Analyser(st) => self.process_analyser(node, st, mixed)
+        Splitter(st) => self.process_splitter(node, st, mixed)
+        _ => ()
+      }
+    }
+  }
+  node.in_progress = false
+  node.rendered_quantum = self.quantum_seq
+  node.out_buf
+}
+
+///|
+/// Render one 128-frame quantum as planar float32 channel arrays (`channels x 128`).
+pub fn AudioGraph::render_quantum_planar(
+  self : AudioGraph,
+) -> Array[FixedArray[Float]] {
+  let ch = self.channels
+  if self.ctx_state != Running {
+    return Array::makei(ch, _ => {
+      FixedArray::make(RENDER_QUANTUM_FRAMES, Float::from_double(0.0))
+    })
+  }
+  self.quantum_seq += 1L
+  // Reset Delay cycle flags before pulling the destination bus
+  for node in self.nodes {
+    match node.kind {
+      Delay(st) => st.in_cycle = false
+      _ => ()
+    }
+  }
+  let dest_out = self.pull_node(0)
+  // Also pull dangling AnalyserNodes so side-tap analysers stay updated
+  for aid in self.analyser_ids {
+    ignore(self.pull_node(aid))
+  }
+  self.current_frame += RENDER_QUANTUM_FRAMES.to_int64()
+  Array::makei(ch, fn(c) {
+    let src = if c < dest_out.length() { dest_out[c] } else { dest_out[0] }
+    FixedArray::makei(RENDER_QUANTUM_FRAMES, fn(i) {
+      Float::from_double(src[i])
+    })
+  })
+}
+
+///|
+/// Render one 128-frame quantum into an interleaved float32 destination buffer.
+pub fn AudioGraph::render_quantum_interleaved_f32(
+  self : AudioGraph,
+  out : FixedArray[Float],
+) -> Int32 raise AudioError {
+  let needed = RENDER_QUANTUM_FRAMES * self.channels
+  if out.length() < needed {
+    raise RangeError("output buffer length \{out.length()} < needed \{needed}")
+  }
+  let planar = self.render_quantum_planar()
+  let ch = self.channels
+  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    let base = i * ch
+    for c = 0; c < ch; c = c + 1 {
+      out[base + c] = planar[c][i]
+    }
+  }
+  RENDER_QUANTUM_FRAMES
+}
+
+///|
+/// Render `total_frames` offline into an interleaved float32 array.
+pub fn AudioGraph::render_offline_interleaved(
+  self : AudioGraph,
+  total_frames : Int32,
+) -> FixedArray[Float] raise AudioError {
+  if total_frames < 1 {
+    raise RangeError("total_frames must be >= 1")
+  }
+  let ch = self.channels
+  let out = FixedArray::make(total_frames * ch, Float::from_double(0.0))
+  let mut rendered = 0
+  while rendered < total_frames {
+    let planar = self.render_quantum_planar()
+    let rem = total_frames - rendered
+    let take = if rem < RENDER_QUANTUM_FRAMES {
+      rem
+    } else {
+      RENDER_QUANTUM_FRAMES
+    }
+    for i = 0; i < take; i = i + 1 {
+      let base = (rendered + i) * ch
+      for c = 0; c < ch; c = c + 1 {
+        out[base + c] = planar[c][i]
+      }
+    }
+    rendered += take
+  }
+  out
+}
+
+///|
+/// Render `total_frames` offline into a multi-channel `AudioBuffer`.
+pub fn AudioGraph::render_offline_buffer(
+  self : AudioGraph,
+  total_frames : Int32,
+) -> AudioBuffer raise AudioError {
+  if total_frames < 1 {
+    raise RangeError("total_frames must be >= 1")
+  }
+  let ch = self.channels
+  let buf = AudioBuffer::new(
+    number_of_channels=ch,
+    length=total_frames,
+    sample_rate=self.sample_rate,
+  )
+  let mut rendered = 0
+  while rendered < total_frames {
+    let planar = self.render_quantum_planar()
+    let rem = total_frames - rendered
+    let take = if rem < RENDER_QUANTUM_FRAMES {
+      rem
+    } else {
+      RENDER_QUANTUM_FRAMES
+    }
+    for c = 0; c < ch; c = c + 1 {
+      let dst = buf.channels[c]
+      let src = planar[c]
+      for i = 0; i < take; i = i + 1 {
+        dst[rendered + i] = src[i]
+      }
+    }
+    rendered += take
+  }
+  buf
+}
+
+// ============================================================================
+// Direct Typed Node Factory Helpers on AudioGraph
+// ============================================================================
+
+///|
+/// Create a `GainNode` attached to this graph.
+pub fn AudioGraph::create_gain(self : AudioGraph) -> GainNode {
+  let id = AudioBackend::create_gain(self, 0)
+  let big = 3.4028234663852886e38
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    gain_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "gain"),
+      1.0,
+      -big,
+      big,
+    ),
+  }
+}
+
+///|
+/// Create a `ConstantSourceNode` attached to this graph.
+pub fn AudioGraph::create_constant_source(
+  self : AudioGraph,
+) -> ConstantSourceNode {
+  let id = AudioBackend::create_constant_source(self, 0)
+  let big = 3.4028234663852886e38
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    offset_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "offset"),
+      1.0,
+      -big,
+      big,
+    ),
+  }
+}
+
+///|
+/// Create an `OscillatorNode` attached to this graph.
+pub fn AudioGraph::create_oscillator(self : AudioGraph) -> OscillatorNode {
+  let id = AudioBackend::create_oscillator(self, 0)
+  let nyq = self.sample_rate * 0.5
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    freq_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "frequency"),
+      440.0,
+      -nyq,
+      nyq,
+    ),
+    detune_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "detune"),
+      0.0,
+      -153600.0,
+      153600.0,
+    ),
+  }
+}
+
+///|
+/// Create an `AudioBufferSourceNode` attached to this graph.
+pub fn AudioGraph::create_buffer_source(
+  self : AudioGraph,
+) -> AudioBufferSourceNode {
+  let id = AudioBackend::create_buffer_source(self, 0)
+  let big = 3.4028234663852886e38
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    playback_rate_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "playbackRate"),
+      1.0,
+      -big,
+      big,
+    ),
+    detune_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "detune"),
+      0.0,
+      -big,
+      big,
+    ),
+  }
+}
+
+///|
+/// Create a `BiquadFilterNode` attached to this graph.
+pub fn AudioGraph::create_biquad_filter(self : AudioGraph) -> BiquadFilterNode {
+  let id = AudioBackend::create_biquad_filter(self, 0)
+  let nyq = self.sample_rate * 0.5
+  let big = 3.4028234663852886e38
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    freq_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "frequency"),
+      350.0,
+      0.0,
+      nyq,
+    ),
+    detune_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "detune"),
+      0.0,
+      -big,
+      big,
+    ),
+    q_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "Q"),
+      1.0,
+      -big,
+      big,
+    ),
+    gain_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "gain"),
+      0.0,
+      -big,
+      big,
+    ),
+  }
+}
+
+///|
+/// Create an `IIRFilterNode` attached to this graph.
+pub fn AudioGraph::create_iir_filter(
+  self : AudioGraph,
+  feedforward : ArrayView[Double],
+  feedback : ArrayView[Double],
+) -> IIRFilterNode raise AudioError {
+  let id = AudioBackend::create_iir_filter(self, 0, feedforward, feedback)
+  { backend: self, ctx_id: 0, id, }
+}
+
+///|
+/// Create a `DelayNode` attached to this graph.
+pub fn AudioGraph::create_delay(
+  self : AudioGraph,
+  max_delay_time~ : Double = 1.0,
+) -> DelayNode raise AudioError {
+  let id = AudioBackend::create_delay(self, 0, max_delay_time)
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    delay_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "delayTime"),
+      0.0,
+      0.0,
+      max_delay_time,
+    ),
+    max_delay_s: max_delay_time,
+  }
+}
+
+///|
+/// Create a `WaveShaperNode` attached to this graph.
+pub fn AudioGraph::create_wave_shaper(self : AudioGraph) -> WaveShaperNode {
+  let id = AudioBackend::create_wave_shaper(self, 0)
+  { backend: self, ctx_id: 0, id, }
+}
+
+///|
+/// Create a `ConvolverNode` attached to this graph.
+pub fn AudioGraph::create_convolver(self : AudioGraph) -> ConvolverNode {
+  let id = AudioBackend::create_convolver(self, 0)
+  { backend: self, ctx_id: 0, id, }
+}
+
+///|
+/// Create a `StereoPannerNode` attached to this graph.
+pub fn AudioGraph::create_stereo_panner(self : AudioGraph) -> StereoPannerNode {
+  let id = AudioBackend::create_stereo_panner(self, 0)
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    pan_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "pan"),
+      0.0,
+      -1.0,
+      1.0,
+    ),
+  }
+}
+
+///|
+/// Create a 3D `PannerNode` attached to this graph.
+pub fn AudioGraph::create_panner(self : AudioGraph) -> PannerNode {
+  let id = AudioBackend::create_panner(self, 0)
+  let big = 3.4028234663852886e38
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    pos_x: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "positionX"),
+      0.0,
+      -big,
+      big,
+    ),
+    pos_y: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "positionY"),
+      0.0,
+      -big,
+      big,
+    ),
+    pos_z: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "positionZ"),
+      0.0,
+      -big,
+      big,
+    ),
+    ori_x: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "orientationX"),
+      1.0,
+      -big,
+      big,
+    ),
+    ori_y: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "orientationY"),
+      0.0,
+      -big,
+      big,
+    ),
+    ori_z: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "orientationZ"),
+      0.0,
+      -big,
+      big,
+    ),
+  }
+}
+
+///|
+/// Create a `DynamicsCompressorNode` attached to this graph.
+pub fn AudioGraph::create_dynamics_compressor(
+  self : AudioGraph,
+) -> DynamicsCompressorNode {
+  let id = AudioBackend::create_dynamics_compressor(self, 0)
+  {
+    backend: self,
+    ctx_id: 0,
+    id,
+    threshold_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "threshold"),
+      -24.0,
+      -100.0,
+      0.0,
+    ),
+    knee_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "knee"),
+      30.0,
+      0.0,
+      40.0,
+    ),
+    ratio_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "ratio"),
+      12.0,
+      1.0,
+      20.0,
+    ),
+    attack_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "attack"),
+      0.003,
+      0.0,
+      1.0,
+    ),
+    release_p: AudioParam::make(
+      self,
+      0,
+      AudioBackend::node_param_id(self, 0, id, "release"),
+      0.25,
+      0.0,
+      1.0,
+    ),
+  }
+}
+
+///|
+/// Create an `AnalyserNode` attached to this graph.
+pub fn AudioGraph::create_analyser(self : AudioGraph) -> AnalyserNode {
+  let id = AudioBackend::create_analyser(self, 0)
+  { backend: self, ctx_id: 0, id, }
+}
+
+///|
+/// Create a `ChannelSplitterNode` (`number_of_outputs` 1..=32, default `6`).
+pub fn AudioGraph::create_channel_splitter(
+  self : AudioGraph,
+  number_of_outputs~ : Int32 = 6,
+) -> ChannelSplitterNode raise AudioError {
+  let id = AudioBackend::create_channel_splitter(self, 0, number_of_outputs)
+  { backend: self, ctx_id: 0, id, num_outputs: number_of_outputs, }
+}
+
+///|
+/// Create a `ChannelMergerNode` (`number_of_inputs` 1..=32, default `6`).
+pub fn AudioGraph::create_channel_merger(
+  self : AudioGraph,
+  number_of_inputs~ : Int32 = 6,
+) -> ChannelMergerNode raise AudioError {
+  let id = AudioBackend::create_channel_merger(self, 0, number_of_inputs)
+  { backend: self, ctx_id: 0, id, num_inputs: number_of_inputs, }
+}
+
+///|
+/// Connect source node `src` to destination node `dst`.
+pub fn[S : AudioNode, D : AudioNode] AudioGraph::connect(
+  self : AudioGraph,
+  src : S,
+  dst : D,
+  output~ : Int32 = 0,
+  input~ : Int32 = 0,
+) -> Unit {
+  AudioBackend::connect_node(
+    self,
+    0,
+    src.node_id(),
+    dst.node_id(),
+    output,
+    input,
+  )
+}
+
+///|
+/// Connect source node `src` to modulate `param`.
+pub fn[S : AudioNode] AudioGraph::connect_param(
+  self : AudioGraph,
+  src : S,
+  param : AudioParam,
+  output~ : Int32 = 0,
+) -> Unit {
+  AudioBackend::connect_param(self, 0, src.node_id(), param.id, output)
+}
+
+///|
+/// Disconnect all outgoing connections from `src`.
+pub fn[S : AudioNode] AudioGraph::disconnect(
+  self : AudioGraph,
+  src : S,
+) -> Unit {
+  AudioBackend::disconnect_all(self, 0, src.node_id())
+}
+
+///|
+/// Disconnect `src` from `dst`.
+pub fn[S : AudioNode, D : AudioNode] AudioGraph::disconnect_from(
+  self : AudioGraph,
+  src : S,
+  dst : D,
+  output~ : Int32 = 0,
+  input~ : Int32 = 0,
+) -> Unit {
+  AudioBackend::disconnect_node(
+    self,
+    0,
+    src.node_id(),
+    dst.node_id(),
+    output,
+    input,
+  )
+}
+
+///|
+/// Disconnect `src` from `param`.
+pub fn[S : AudioNode] AudioGraph::disconnect_param(
+  self : AudioGraph,
+  src : S,
+  param : AudioParam,
+  output~ : Int32 = 0,
+) -> Unit {
+  AudioBackend::disconnect_param(self, 0, src.node_id(), param.id, output)
+}
+
+///|
+/// Set a node's `channelCount` (`1..=32`).
+pub fn[N : AudioNode] AudioGraph::set_channel_count(
+  self : AudioGraph,
+  node : N,
+  count : Int32,
+) -> Unit raise AudioError {
+  AudioBackend::node_set_channel_count(self, 0, node.node_id(), count)
+}
+
+///|
+/// Set a node's `ChannelCountMode`.
+pub fn[N : AudioNode] AudioGraph::set_channel_count_mode(
+  self : AudioGraph,
+  node : N,
+  mode : ChannelCountMode,
+) -> Unit {
+  AudioBackend::node_set_channel_count_mode(self, 0, node.node_id(), mode)
+}
+
+///|
+/// Set a node's `ChannelInterpretation`.
+pub fn[N : AudioNode] AudioGraph::set_channel_interpretation(
+  self : AudioGraph,
+  node : N,
+  interp : ChannelInterpretation,
+) -> Unit {
+  AudioBackend::node_set_channel_interpretation(self, 0, node.node_id(), interp)
+}
+
+// ============================================================================
+// AudioBackend Implementation for AudioGraph
+// ============================================================================
+
+///|
+pub impl AudioBackend for AudioGraph with fn backend_name(_self) {
+  "software"
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_live_context(
+  _self,
+  _sample_rate,
+  _channels,
+) {
+  0
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_offline_context(
+  _self,
+  _channels,
+  _length,
+  _sample_rate,
+) {
+  0
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn destroy_context(self, _ctx_id) {
+  self.close()
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_sample_rate(self, _ctx_id) {
+  self.sample_rate
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_channels(self, _ctx_id) {
+  self.channels
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_state(self, _ctx_id) {
+  self.ctx_state
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_current_time(self, _ctx_id) {
+  self.current_time()
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_base_latency(self, _ctx_id) {
+  RENDER_QUANTUM_FRAMES.to_double() / self.sample_rate
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_output_latency(
+  _self,
+  _ctx_id,
+) {
+  0.0
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_destination_id(
+  _self,
+  _ctx_id,
+) {
+  0
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_pump(
+  self,
+  _ctx_id,
+  max_quanta,
+) {
+  if self.ctx_state != Running {
+    return 0
+  }
+  let mut frames = 0
+  for _q = 0; _q < max_quanta; _q = _q + 1 {
+    ignore(self.render_quantum_planar())
+    frames += RENDER_QUANTUM_FRAMES
+  }
+  frames
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_set_state_cb(
+  self,
+  _ctx_id,
+  target,
+  on_ok,
+  on_err,
+) {
+  try {
+    match target {
+      Running => self.resume_ctx()
+      Suspended => self.suspend_ctx()
+      Closed => self.close()
+    }
+    on_ok()
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_start_rendering_cb(
+  self,
+  _ctx_id,
+  on_ok,
+  on_err,
+) {
+  try {
+    let buf = self.render_offline_buffer(RENDER_QUANTUM_FRAMES)
+    on_ok(buf)
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn context_decode_audio_data_cb(
+  self,
+  _ctx_id,
+  data,
+  on_ok,
+  on_err,
+) {
+  try {
+    let decoded = decode_wav_bytes(data)
+    let resampled = decoded.resample(self.sample_rate)
+    on_ok(resampled)
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_gain(self, _ctx_id) {
+  let big = 3.4028234663852886e38
+  let p = self.alloc_param_id(1.0, -big, big)
+  self.alloc_node(
+    Gain({
+      gain_param: p,
+      gain_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+    }),
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_constant_source(
+  self,
+  _ctx_id,
+) {
+  let big = 3.4028234663852886e38
+  let p = self.alloc_param_id(1.0, -big, big)
+  self.alloc_node(
+    Constant({
+      offset_param: p,
+      offset_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+      started: false,
+      start_frame: 0L,
+      has_stop: false,
+      stop_frame: 0L,
+    }),
+    channel_count=1,
+    channel_count_mode=Explicit,
+    out_channels=1,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_oscillator(self, _ctx_id) {
+  let nyq = self.sample_rate * 0.5
+  let fp = self.alloc_param_id(440.0, -nyq, nyq)
+  let dp = self.alloc_param_id(0.0, -153600.0, 153600.0)
+  self.alloc_node(
+    Osc({
+      osc_type: Sine,
+      freq_param: fp,
+      detune_param: dp,
+      freq_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 440.0),
+      detune_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      phase: 0.0,
+      started: false,
+      start_frame: 0L,
+      has_stop: false,
+      stop_frame: 0L,
+      pw_real: [],
+      pw_imag: [],
+      pw_scale: 1.0,
+    }),
+    channel_count=1,
+    channel_count_mode=Explicit,
+    out_channels=1,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_buffer_source(self, _ctx_id) {
+  let big = 3.4028234663852886e38
+  let rp = self.alloc_param_id(1.0, -big, big, rate=KRate)
+  let dp = self.alloc_param_id(0.0, -big, big, rate=KRate)
+  self.alloc_node(
+    BufferSource({
+      buffer: None,
+      playback_rate_param: rp,
+      detune_param: dp,
+      rate_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+      detune_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      loop_enabled: false,
+      loop_start_s: 0.0,
+      loop_end_s: 0.0,
+      started: false,
+      start_frame: 0L,
+      has_stop: false,
+      stop_frame: 0L,
+      has_duration: false,
+      duration_s: 0.0,
+      elapsed_s: 0.0,
+      read_pos: 0.0,
+      offset_initialized: false,
+      start_offset_s: 0.0,
+      ended: false,
+    }),
+    out_channels=1,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_biquad_filter(self, _ctx_id) {
+  let nyq = self.sample_rate * 0.5
+  let big = 3.4028234663852886e38
+  let fp = self.alloc_param_id(350.0, 0.0, nyq)
+  let dp = self.alloc_param_id(0.0, -big, big)
+  let qp = self.alloc_param_id(1.0, -big, big)
+  let gp = self.alloc_param_id(0.0, -big, big)
+  self.alloc_node(
+    Biquad({
+      filter_type: Lowpass,
+      freq_param: fp,
+      detune_param: dp,
+      q_param: qp,
+      gain_param: gp,
+      freq_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 350.0),
+      detune_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      q_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+      gain_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      z1: FixedArray::make(2, 0.0),
+      z2: FixedArray::make(2, 0.0),
+    }),
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_iir_filter(
+  self,
+  _ctx_id,
+  feedforward,
+  feedback,
+) {
+  let st = IirState::new(feedforward, feedback)
+  self.alloc_node(Iir(st))
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_delay(
+  self,
+  _ctx_id,
+  max_delay_time,
+) {
+  if !is_finite_d(max_delay_time) ||
+    max_delay_time <= 0.0 ||
+    max_delay_time >= 180.0 {
+    raise NotSupported(
+      "max_delay_time must be in (0.0, 180.0) (got \{max_delay_time})",
+    )
+  }
+  let dp = self.alloc_param_id(0.0, 0.0, max_delay_time)
+  let max_samples = (max_delay_time * self.sample_rate).ceil().to_int() +
+    RENDER_QUANTUM_FRAMES +
+    4
+  let ring = Array::makei(2, _ => FixedArray::make(max_samples, 0.0))
+  self.alloc_node(
+    Delay({
+      max_delay_time_s: max_delay_time,
+      delay_param: dp,
+      delay_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      ring_len: max_samples,
+      ring,
+      write_pos: 0,
+      in_cycle: false,
+    }),
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_wave_shaper(self, _ctx_id) {
+  self.alloc_node(
+    WaveShaper({
+      curve: None,
+      oversample: None_,
+      prev_sample: FixedArray::make(2, 0.0),
+    }),
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_convolver(self, _ctx_id) {
+  self.alloc_node(
+    Convolver({
+      buffer: None,
+      normalize: true,
+      ir: [],
+      ir_len: 0,
+      scale: 1.0,
+      hist: [],
+      hist_pos: 0,
+    }),
+    channel_count=2,
+    channel_count_mode=ClampedMax,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_stereo_panner(self, _ctx_id) {
+  let pp = self.alloc_param_id(0.0, -1.0, 1.0)
+  self.alloc_node(
+    StereoPanner({
+      pan_param: pp,
+      pan_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+    }),
+    channel_count=2,
+    channel_count_mode=ClampedMax,
+    out_channels=2,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_panner(self, _ctx_id) {
+  let big = 3.4028234663852886e38
+  let px = self.alloc_param_id(0.0, -big, big)
+  let py = self.alloc_param_id(0.0, -big, big)
+  let pz = self.alloc_param_id(0.0, -big, big)
+  let ox = self.alloc_param_id(1.0, -big, big)
+  let oy = self.alloc_param_id(0.0, -big, big)
+  let oz = self.alloc_param_id(0.0, -big, big)
+  self.alloc_node(
+    Panner3D({
+      pos_x: px,
+      pos_y: py,
+      pos_z: pz,
+      ori_x: ox,
+      ori_y: oy,
+      ori_z: oz,
+      panning_model: Equalpower,
+      distance_model: Inverse,
+      ref_distance: 1.0,
+      max_distance: 10000.0,
+      rolloff_factor: 1.0,
+      cone_inner_angle: 360.0,
+      cone_outer_angle: 360.0,
+      cone_outer_gain: 0.0,
+      px_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      py_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      pz_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      ox_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+      oy_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      oz_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      lx_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      ly_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      lz_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      fx_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      fy_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      fz_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, -1.0),
+      ux_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+      uy_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 1.0),
+      uz_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+    }),
+    channel_count=2,
+    channel_count_mode=ClampedMax,
+    out_channels=2,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_dynamics_compressor(
+  self,
+  _ctx_id,
+) {
+  let tp = self.alloc_param_id(-24.0, -100.0, 0.0, rate=KRate)
+  let kp = self.alloc_param_id(30.0, 0.0, 40.0, rate=KRate)
+  let rp = self.alloc_param_id(12.0, 1.0, 20.0, rate=KRate)
+  let ap = self.alloc_param_id(0.003, 0.0, 1.0, rate=KRate)
+  let relp = self.alloc_param_id(0.25, 0.0, 1.0, rate=KRate)
+  self.alloc_node(
+    Compressor({
+      threshold_param: tp,
+      knee_param: kp,
+      ratio_param: rp,
+      attack_param: ap,
+      release_param: relp,
+      threshold_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, -24.0),
+      knee_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 30.0),
+      ratio_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 12.0),
+      attack_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.003),
+      release_buf: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.25),
+      env_db: -120.0,
+      reduction_db: 0.0,
+    }),
+    channel_count=2,
+    channel_count_mode=ClampedMax,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_analyser(self, _ctx_id) {
+  let ring_len = 32768
+  let id = self.alloc_node(
+    Analyser({
+      fft_size: 2048,
+      min_db: -100.0,
+      max_db: -30.0,
+      smoothing: 0.8,
+      ring: FixedArray::make(ring_len, 0.0),
+      ring_len,
+      write_pos: 0,
+      smoothed_mag: FixedArray::make(1024, 0.0),
+      last_fft_quantum: -1L,
+      mono_tmp: FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0),
+    }),
+  )
+  self.analyser_ids.push(id)
+  id
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_channel_splitter(
+  self,
+  _ctx_id,
+  number_of_outputs,
+) {
+  if number_of_outputs < 1 || number_of_outputs > 32 {
+    raise IndexSize(
+      "ChannelSplitter number_of_outputs must be in 1..=32 (got \{number_of_outputs})",
+    )
+  }
+  let out_ports = Array::makei(number_of_outputs, _ => alloc_planar(1))
+  self.alloc_node(
+    Splitter({ num_outputs: number_of_outputs, out_ports, }),
+    channel_count=number_of_outputs,
+    channel_count_mode=Explicit,
+    channel_interpretation=Discrete,
+    out_channels=1,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn create_channel_merger(
+  self,
+  _ctx_id,
+  number_of_inputs,
+) {
+  if number_of_inputs < 1 || number_of_inputs > 32 {
+    raise IndexSize(
+      "ChannelMerger number_of_inputs must be in 1..=32 (got \{number_of_inputs})",
+    )
+  }
+  self.alloc_node(
+    Merger({ num_inputs: number_of_inputs, }),
+    channel_count=1,
+    channel_count_mode=Explicit,
+    channel_interpretation=Speakers,
+    out_channels=number_of_inputs,
+  )
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn connect_node(
+  self,
+  _ctx_id,
+  src_id,
+  dst_id,
+  output,
+  input,
+) {
+  if src_id < 0 ||
+    src_id >= self.nodes.length() ||
+    dst_id < 0 ||
+    dst_id >= self.nodes.length() {
+    return
+  }
+  let edge : NodeEdge = {
+    src_id,
+    src_output: output,
+    dst_id,
+    dst_input: input,
+  }
+  let dst = self.nodes[dst_id]
+  let mut dup = false
+  for e in dst.inputs {
+    if e.src_id == src_id && e.src_output == output && e.dst_input == input {
+      dup = true
+      break
+    }
+  }
+  if !dup {
+    dst.inputs.push(edge)
+  }
+  let src = self.nodes[src_id]
+  let mut sdup = false
+  for e in src.outputs {
+    if e.dst_id == dst_id && e.src_output == output && e.dst_input == input {
+      sdup = true
+      break
+    }
+  }
+  if !sdup {
+    src.outputs.push(edge)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn connect_param(
+  self,
+  _ctx_id,
+  src_id,
+  param_id,
+  output,
+) {
+  if src_id < 0 ||
+    src_id >= self.nodes.length() ||
+    param_id < 0 ||
+    param_id >= self.params.length() {
+    return
+  }
+  let p = self.params[param_id]
+  let mut dup = false
+  for e in p.inputs {
+    if e.src_id == src_id && e.src_output == output {
+      dup = true
+      break
+    }
+  }
+  if !dup {
+    p.inputs.push({ src_id, src_output: output, })
+  }
+  let src = self.nodes[src_id]
+  let mut sdup = false
+  for pair in src.param_outputs {
+    if pair.0 == output && pair.1 == param_id {
+      sdup = true
+      break
+    }
+  }
+  if !sdup {
+    src.param_outputs.push((output, param_id))
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn disconnect_all(
+  self,
+  _ctx_id,
+  src_id,
+) {
+  if src_id < 0 || src_id >= self.nodes.length() {
+    return
+  }
+  let src = self.nodes[src_id]
+  for edge in src.outputs {
+    let inputs = self.nodes[edge.dst_id].inputs
+    let kept : Array[NodeEdge] = []
+    for e in inputs {
+      if e.src_id != src_id {
+        kept.push(e)
+      }
+    }
+    inputs.clear()
+    for e in kept {
+      inputs.push(e)
+    }
+  }
+  src.outputs.clear()
+  for pair in src.param_outputs {
+    let p_inputs = self.params[pair.1].inputs
+    let kept : Array[ParamInputEdge] = []
+    for e in p_inputs {
+      if e.src_id != src_id {
+        kept.push(e)
+      }
+    }
+    p_inputs.clear()
+    for e in kept {
+      p_inputs.push(e)
+    }
+  }
+  src.param_outputs.clear()
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn disconnect_output(
+  self,
+  _ctx_id,
+  src_id,
+  output,
+) {
+  if src_id < 0 || src_id >= self.nodes.length() {
+    return
+  }
+  let src = self.nodes[src_id]
+  let kept_out : Array[NodeEdge] = []
+  for edge in src.outputs {
+    if edge.src_output == output {
+      let inputs = self.nodes[edge.dst_id].inputs
+      let kept_in : Array[NodeEdge] = []
+      for e in inputs {
+        if !(e.src_id == src_id && e.src_output == output) {
+          kept_in.push(e)
+        }
+      }
+      inputs.clear()
+      for e in kept_in {
+        inputs.push(e)
+      }
+    } else {
+      kept_out.push(edge)
+    }
+  }
+  src.outputs.clear()
+  for e in kept_out {
+    src.outputs.push(e)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn disconnect_node(
+  self,
+  _ctx_id,
+  src_id,
+  dst_id,
+  output,
+  input,
+) {
+  if src_id < 0 ||
+    src_id >= self.nodes.length() ||
+    dst_id < 0 ||
+    dst_id >= self.nodes.length() {
+    return
+  }
+  let dst = self.nodes[dst_id]
+  let kept_in : Array[NodeEdge] = []
+  for e in dst.inputs {
+    if !(e.src_id == src_id && e.src_output == output && e.dst_input == input) {
+      kept_in.push(e)
+    }
+  }
+  dst.inputs.clear()
+  for e in kept_in {
+    dst.inputs.push(e)
+  }
+  let src = self.nodes[src_id]
+  let kept_out : Array[NodeEdge] = []
+  for e in src.outputs {
+    if !(e.dst_id == dst_id && e.src_output == output && e.dst_input == input) {
+      kept_out.push(e)
+    }
+  }
+  src.outputs.clear()
+  for e in kept_out {
+    src.outputs.push(e)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn disconnect_param(
+  self,
+  _ctx_id,
+  src_id,
+  param_id,
+  output,
+) {
+  if src_id < 0 ||
+    src_id >= self.nodes.length() ||
+    param_id < 0 ||
+    param_id >= self.params.length() {
+    return
+  }
+  let p = self.params[param_id]
+  let kept : Array[ParamInputEdge] = []
+  for e in p.inputs {
+    if !(e.src_id == src_id && e.src_output == output) {
+      kept.push(e)
+    }
+  }
+  p.inputs.clear()
+  for e in kept {
+    p.inputs.push(e)
+  }
+  let src = self.nodes[src_id]
+  let kept_po : Array[(Int32, Int32)] = []
+  for pair in src.param_outputs {
+    if !(pair.0 == output && pair.1 == param_id) {
+      kept_po.push(pair)
+    }
+  }
+  src.param_outputs.clear()
+  for pair in kept_po {
+    src.param_outputs.push(pair)
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_channel_count(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  if node_id >= 0 && node_id < self.nodes.length() {
+    self.nodes[node_id].channel_count
+  } else {
+    0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_set_channel_count(
+  self,
+  _ctx_id,
+  node_id,
+  count,
+) {
+  if count < 1 || count > 32 {
+    raise NotSupported("channel_count must be in 1..=32 (got \{count})")
+  }
+  if node_id >= 0 && node_id < self.nodes.length() {
+    self.nodes[node_id].channel_count = count
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_set_channel_count_mode(
+  self,
+  _ctx_id,
+  node_id,
+  mode,
+) {
+  if node_id >= 0 && node_id < self.nodes.length() {
+    self.nodes[node_id].channel_count_mode = mode
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_set_channel_interpretation(
+  self,
+  _ctx_id,
+  node_id,
+  interp,
+) {
+  if node_id >= 0 && node_id < self.nodes.length() {
+    self.nodes[node_id].channel_interpretation = interp
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_param_id(
+  self,
+  _ctx_id,
+  node_id,
+  name,
+) {
+  if node_id < 0 || node_id >= self.nodes.length() {
+    return -1
+  }
+  match self.nodes[node_id].kind {
+    Gain(st) => if name == "gain" { st.gain_param } else { -1 }
+    Constant(st) => if name == "offset" { st.offset_param } else { -1 }
+    Osc(st) =>
+      match name {
+        "frequency" => st.freq_param
+        "detune" => st.detune_param
+        _ => -1
+      }
+    BufferSource(st) =>
+      match name {
+        "playbackRate" => st.playback_rate_param
+        "detune" => st.detune_param
+        _ => -1
+      }
+    Biquad(st) =>
+      match name {
+        "frequency" => st.freq_param
+        "detune" => st.detune_param
+        "Q" | "q" => st.q_param
+        "gain" => st.gain_param
+        _ => -1
+      }
+    Delay(st) => if name == "delayTime" { st.delay_param } else { -1 }
+    StereoPanner(st) => if name == "pan" { st.pan_param } else { -1 }
+    Panner3D(st) =>
+      match name {
+        "positionX" => st.pos_x
+        "positionY" => st.pos_y
+        "positionZ" => st.pos_z
+        "orientationX" => st.ori_x
+        "orientationY" => st.ori_y
+        "orientationZ" => st.ori_z
+        _ => -1
+      }
+    Compressor(st) =>
+      match name {
+        "threshold" => st.threshold_param
+        "knee" => st.knee_param
+        "ratio" => st.ratio_param
+        "attack" => st.attack_param
+        "release" => st.release_param
+        _ => -1
+      }
+    _ => -1
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn listener_param_id(
+  self,
+  _ctx_id,
+  name,
+) {
+  let l = self.listener_state
+  match name {
+    "positionX" => l.pos_x
+    "positionY" => l.pos_y
+    "positionZ" => l.pos_z
+    "forwardX" => l.fwd_x
+    "forwardY" => l.fwd_y
+    "forwardZ" => l.fwd_z
+    "upX" => l.up_x
+    "upY" => l.up_y
+    "upZ" => l.up_z
+    _ => -1
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_get_value(
+  self,
+  _ctx_id,
+  param_id,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    return 0.0
+  }
+  let st = self.params[param_id]
+  if st.events.length() == 0 {
+    st.initial_value
+  } else {
+    eval_intrinsic_at(st, self.current_time())
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_set_value(
+  self,
+  _ctx_id,
+  param_id,
+  value,
+) {
+  if param_id < 0 || param_id >= self.params.length() || !is_finite_d(value) {
+    return
+  }
+  let st = self.params[param_id]
+  let v = clamp_d(value, st.min_value, st.max_value)
+  st.initial_value = v
+  if st.events.length() > 0 {
+    insert_param_event(st.events, SetValue(v, self.current_time()))
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_get_automation_rate(
+  self,
+  _ctx_id,
+  param_id,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    ARate
+  } else {
+    self.params[param_id].rate
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_set_automation_rate(
+  self,
+  _ctx_id,
+  param_id,
+  rate,
+) {
+  if param_id >= 0 && param_id < self.params.length() {
+    self.params[param_id].rate = rate
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_set_value_at_time(
+  self,
+  _ctx_id,
+  param_id,
+  value,
+  start_time,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_set_value_at_time(value, start_time)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_linear_ramp(
+  self,
+  _ctx_id,
+  param_id,
+  value,
+  end_time,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_linear_ramp(value, end_time)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_exponential_ramp(
+  self,
+  _ctx_id,
+  param_id,
+  value,
+  end_time,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_exponential_ramp(value, end_time)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_set_target(
+  self,
+  _ctx_id,
+  param_id,
+  target,
+  start_time,
+  time_constant,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_set_target(target, start_time, time_constant)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_set_value_curve(
+  self,
+  _ctx_id,
+  param_id,
+  values,
+  start_time,
+  duration,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_set_value_curve(values, start_time, duration)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_cancel_scheduled(
+  self,
+  _ctx_id,
+  param_id,
+  cancel_time,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_cancel(cancel_time)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn param_cancel_and_hold(
+  self,
+  _ctx_id,
+  param_id,
+  cancel_time,
+) {
+  if param_id < 0 || param_id >= self.params.length() {
+    raise InvalidState("invalid AudioParam id")
+  }
+  self.params[param_id].schedule_cancel_and_hold(cancel_time)
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn source_start(
+  self,
+  _ctx_id,
+  node_id,
+  when,
+  offset,
+  has_duration,
+  duration,
+) {
+  if !is_finite_d(when) || when < 0.0 {
+    raise RangeError("start(when) must be >= 0.0")
+  }
+  if !is_finite_d(offset) || offset < 0.0 {
+    raise RangeError("start(offset) must be >= 0.0")
+  }
+  if has_duration && (!is_finite_d(duration) || duration < 0.0) {
+    raise RangeError("start(duration) must be >= 0.0")
+  }
+  let f = (when * self.sample_rate).round().to_int64()
+  let start_f = if f < self.current_frame { self.current_frame } else { f }
+  match self.nodes[node_id].kind {
+    Osc(st) => {
+      if st.started {
+        raise InvalidState("OscillatorNode::start may only be called once")
+      }
+      st.started = true
+      st.start_frame = start_f
+    }
+    Constant(st) => {
+      if st.started {
+        raise InvalidState("ConstantSourceNode::start may only be called once")
+      }
+      st.started = true
+      st.start_frame = start_f
+    }
+    BufferSource(st) => {
+      if st.started {
+        raise InvalidState(
+          "AudioBufferSourceNode::start may only be called once",
+        )
+      }
+      st.started = true
+      st.start_frame = start_f
+      st.start_offset_s = offset
+      st.has_duration = has_duration
+      st.duration_s = duration
+    }
+    _ => raise InvalidState("node does not support start()")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn source_stop(
+  self,
+  _ctx_id,
+  node_id,
+  when,
+) {
+  if !is_finite_d(when) || when < 0.0 {
+    raise RangeError("stop(when) must be >= 0.0")
+  }
+  let f = (when * self.sample_rate).round().to_int64()
+  let stop_f = if f < self.current_frame { self.current_frame } else { f }
+  match self.nodes[node_id].kind {
+    Osc(st) => {
+      st.has_stop = true
+      st.stop_frame = stop_f
+    }
+    Constant(st) => {
+      st.has_stop = true
+      st.stop_frame = stop_f
+    }
+    BufferSource(st) => {
+      st.has_stop = true
+      st.stop_frame = stop_f
+    }
+    _ => raise InvalidState("node does not support stop()")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn osc_get_type(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Osc(st) => st.osc_type
+    _ => Sine
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn osc_set_type(
+  self,
+  _ctx_id,
+  node_id,
+  osc_type,
+) {
+  match self.nodes[node_id].kind {
+    Osc(st) => st.osc_type = osc_type
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn osc_set_periodic_wave(
+  self,
+  _ctx_id,
+  node_id,
+  wave,
+) {
+  match self.nodes[node_id].kind {
+    Osc(st) => {
+      let r = FixedArray::makei(wave.real.length(), fn(i) { wave.real[i] })
+      let im = FixedArray::makei(wave.imag.length(), fn(i) { wave.imag[i] })
+      st.pw_real = r
+      st.pw_imag = im
+      st.pw_scale = compute_periodic_wave_scale(
+        r,
+        im,
+        wave.disable_normalization,
+      )
+      st.osc_type = Custom
+    }
+    _ => raise InvalidState("node is not an OscillatorNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_set_buffer(
+  self,
+  _ctx_id,
+  node_id,
+  buffer,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.buffer = buffer
+    Convolver(st) => st.set_ir(buffer)
+    _ => raise InvalidState("node does not accept an AudioBuffer")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn node_get_buffer(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.buffer
+    Convolver(st) => st.buffer
+    _ => None
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_enabled
+    _ => false
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop(
+  self,
+  _ctx_id,
+  node_id,
+  enabled,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_enabled = enabled
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop_start(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_start_s
+    _ => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop_start(
+  self,
+  _ctx_id,
+  node_id,
+  sec,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_start_s = sec
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_get_loop_end(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_end_s
+    _ => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn buffer_source_set_loop_end(
+  self,
+  _ctx_id,
+  node_id,
+  sec,
+) {
+  match self.nodes[node_id].kind {
+    BufferSource(st) => st.loop_end_s = sec
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn biquad_get_type(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Biquad(st) => st.filter_type
+    _ => Lowpass
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn biquad_set_type(
+  self,
+  _ctx_id,
+  node_id,
+  ty,
+) {
+  match self.nodes[node_id].kind {
+    Biquad(st) => st.filter_type = ty
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn filter_get_frequency_response(
+  self,
+  _ctx_id,
+  node_id,
+  freq_hz,
+  mag_out,
+  phase_out,
+) {
+  match self.nodes[node_id].kind {
+    Biquad(st) =>
+      eval_biquad_frequency_response(
+        st,
+        self.sample_rate,
+        AudioBackend::param_get_value(self, 0, st.freq_param),
+        AudioBackend::param_get_value(self, 0, st.detune_param),
+        AudioBackend::param_get_value(self, 0, st.q_param),
+        AudioBackend::param_get_value(self, 0, st.gain_param),
+        freq_hz,
+        mag_out,
+        phase_out,
+      )
+    Iir(st) =>
+      eval_iir_frequency_response(
+        st,
+        self.sample_rate,
+        freq_hz,
+        mag_out,
+        phase_out,
+      )
+    _ => raise InvalidState("node does not support get_frequency_response")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn wave_shaper_set_curve(
+  self,
+  _ctx_id,
+  node_id,
+  curve,
+) {
+  match self.nodes[node_id].kind {
+    WaveShaper(st) =>
+      match curve {
+        None => st.curve = None
+        Some(c) => {
+          if c.length() < 2 {
+            raise InvalidState("WaveShaper curve must have length >= 2")
+          }
+          st.curve = Some(
+            FixedArray::makei(c.length(), fn(i) { c[i].to_double() }),
+          )
+        }
+      }
+    _ => raise InvalidState("node is not a WaveShaperNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn wave_shaper_get_oversample(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    WaveShaper(st) => st.oversample
+    _ => None_
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn wave_shaper_set_oversample(
+  self,
+  _ctx_id,
+  node_id,
+  mode,
+) {
+  match self.nodes[node_id].kind {
+    WaveShaper(st) => st.oversample = mode
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn convolver_get_normalize(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Convolver(st) => st.normalize
+    _ => true
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn convolver_set_normalize(
+  self,
+  _ctx_id,
+  node_id,
+  normalize,
+) {
+  match self.nodes[node_id].kind {
+    Convolver(st) => st.normalize = normalize
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_get_panning_model(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Panner3D(st) => st.panning_model
+    _ => Equalpower
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_set_panning_model(
+  self,
+  _ctx_id,
+  node_id,
+  model,
+) {
+  match self.nodes[node_id].kind {
+    Panner3D(st) => st.panning_model = model
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_get_distance_model(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Panner3D(st) => st.distance_model
+    _ => Inverse
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_set_distance_model(
+  self,
+  _ctx_id,
+  node_id,
+  model,
+) {
+  match self.nodes[node_id].kind {
+    Panner3D(st) => st.distance_model = model
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_get_scalar(
+  self,
+  _ctx_id,
+  node_id,
+  prop,
+) {
+  match self.nodes[node_id].kind {
+    Panner3D(st) =>
+      match prop {
+        "refDistance" => st.ref_distance
+        "maxDistance" => st.max_distance
+        "rolloffFactor" => st.rolloff_factor
+        "coneInnerAngle" => st.cone_inner_angle
+        "coneOuterAngle" => st.cone_outer_angle
+        "coneOuterGain" => st.cone_outer_gain
+        _ => 0.0
+      }
+    _ => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn panner_set_scalar(
+  self,
+  _ctx_id,
+  node_id,
+  prop,
+  value,
+) {
+  if !is_finite_d(value) {
+    raise RangeError("PannerNode property \{prop} must be finite")
+  }
+  match self.nodes[node_id].kind {
+    Panner3D(st) =>
+      match prop {
+        "refDistance" => {
+          if value < 0.0 {
+            raise RangeError("refDistance must be >= 0")
+          }
+          st.ref_distance = value
+        }
+        "maxDistance" => {
+          if value <= 0.0 {
+            raise RangeError("maxDistance must be > 0")
+          }
+          st.max_distance = value
+        }
+        "rolloffFactor" => {
+          if value < 0.0 {
+            raise RangeError("rolloffFactor must be >= 0")
+          }
+          st.rolloff_factor = value
+        }
+        "coneInnerAngle" => st.cone_inner_angle = value
+        "coneOuterAngle" => st.cone_outer_angle = value
+        "coneOuterGain" => {
+          if value < 0.0 || value > 1.0 {
+            raise RangeError("coneOuterGain must be in [0, 1]")
+          }
+          st.cone_outer_gain = value
+        }
+        _ => raise NotSupported("unknown PannerNode property \{prop}")
+      }
+    _ => raise InvalidState("node is not a PannerNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn compressor_reduction(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Compressor(st) => st.reduction_db
+    _ => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_fft_size(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.fft_size
+    _ => 2048
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_set_fft_size(
+  self,
+  _ctx_id,
+  node_id,
+  size,
+) {
+  if size < 32 || size > 32768 || (size & (size - 1)) != 0 {
+    raise RangeError(
+      "fft_size must be a power of 2 in 32..=32768 (got \{size})",
+    )
+  }
+  match self.nodes[node_id].kind {
+    Analyser(st) =>
+      if st.fft_size != size {
+        st.fft_size = size
+        st.smoothed_mag = FixedArray::make(size / 2, 0.0)
+        st.last_fft_quantum = -1L
+      }
+    _ => raise InvalidState("node is not an AnalyserNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_min_decibels(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.min_db
+    _ => -100.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_set_min_decibels(
+  self,
+  _ctx_id,
+  node_id,
+  value,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => {
+      if !is_finite_d(value) || value >= st.max_db {
+        raise RangeError("min_decibels must be < max_decibels")
+      }
+      st.min_db = value
+    }
+    _ => raise InvalidState("node is not an AnalyserNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_max_decibels(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.max_db
+    _ => -30.0
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_set_max_decibels(
+  self,
+  _ctx_id,
+  node_id,
+  value,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => {
+      if !is_finite_d(value) || value <= st.min_db {
+        raise RangeError("max_decibels must be > min_decibels")
+      }
+      st.max_db = value
+    }
+    _ => raise InvalidState("node is not an AnalyserNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_smoothing(
+  self,
+  _ctx_id,
+  node_id,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.smoothing
+    _ => 0.8
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_set_smoothing(
+  self,
+  _ctx_id,
+  node_id,
+  value,
+) {
+  if !is_finite_d(value) || value < 0.0 || value > 1.0 {
+    raise RangeError("smoothing_time_constant must be in [0.0, 1.0]")
+  }
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.smoothing = value
+    _ => raise InvalidState("node is not an AnalyserNode")
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_float_time(
+  self,
+  _ctx_id,
+  node_id,
+  out,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.copy_float_time(out)
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_byte_time(
+  self,
+  _ctx_id,
+  node_id,
+  out,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.copy_byte_time(out)
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_float_freq(
+  self,
+  _ctx_id,
+  node_id,
+  out,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.copy_float_freq(self.quantum_seq, out)
+    _ => ()
+  }
+}
+
+///|
+pub impl AudioBackend for AudioGraph with fn analyser_get_byte_freq(
+  self,
+  _ctx_id,
+  node_id,
+  out,
+) {
+  match self.nodes[node_id].kind {
+    Analyser(st) => st.copy_byte_freq(self.quantum_seq, out)
+    _ => ()
+  }
+}

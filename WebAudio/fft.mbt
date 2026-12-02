@@ -1,0 +1,80 @@
+///|
+/// - **Overlay**: c-procedural
+///
+/// Iterative Radix-2 Cooley-Tukey FFT and W3C Blackman windowing kernels.
+
+///|
+fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit {
+  let n = re.length()
+  if n <= 1 {
+    return
+  }
+  let mut j = 0
+  for i = 1; i < n; i = i + 1 {
+    let mut bit = n >> 1
+    while (j & bit) != 0 {
+      j = j ^ bit
+      bit = bit >> 1
+    }
+    j = j ^ bit
+    if i < j {
+      let tr = re[i]
+      let ti = im[i]
+      re[i] = re[j]
+      im[i] = im[j]
+      re[j] = tr
+      im[j] = ti
+    }
+  }
+  let mut len = 2
+  while len <= n {
+    let half = len >> 1
+    let ang = -2.0 * @math.PI / len.to_double()
+    let wlen_r = @math.cos(ang)
+    let wlen_i = @math.sin(ang)
+    let mut i = 0
+    while i < n {
+      let mut wr = 1.0
+      let mut wi = 0.0
+      for k = 0; k < half; k = k + 1 {
+        let i0 = i + k
+        let i1 = i0 + half
+        let ur = re[i0]
+        let ui = im[i0]
+        let vr = re[i1] * wr - im[i1] * wi
+        let vi = re[i1] * wi + im[i1] * wr
+        re[i0] = ur + vr
+        im[i0] = ui + vi
+        re[i1] = ur - vr
+        im[i1] = ui - vi
+        let next_wr = wr * wlen_r - wi * wlen_i
+        wi = wr * wlen_i + wi * wlen_r
+        wr = next_wr
+      }
+      i += len
+    }
+    len = len << 1
+  }
+}
+
+///|
+fn apply_blackman_window(
+  src : FixedArray[Double],
+  dst_re : FixedArray[Double],
+  n : Int32,
+) -> Unit {
+  let a0 = 0.42
+  let a1 = 0.5
+  let a2 = 0.08
+  let nf = n.to_double()
+  for i = 0; i < n; i = i + 1 {
+    let phase = 2.0 * @math.PI * i.to_double() / nf
+    let w = a0 - a1 * @math.cos(phase) + a2 * @math.cos(2.0 * phase)
+    dst_re[i] = src[i] * w
+  }
+}
+
+///|
+fn neg_inf_f32() -> Float {
+  Float::reinterpret_from_uint(0xFF800000U)
+}

@@ -1,0 +1,13 @@
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+import {
+  "moonbitlang/core/math",
+} for "test"
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "pcm_native.c" ],
+)

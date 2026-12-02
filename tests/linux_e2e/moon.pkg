@@ -1,0 +1,8 @@
+import {
+  "moonbitlang/core/env",
+  "opraying/webaudio/WebAudio",
+  "opraying/webaudio/WebAudioNative" @native,
+  "opraying/webaudio_conformance" @conf,
+} for "test"
+
+supported_targets = "native"

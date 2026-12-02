@@ -1,0 +1,975 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudio"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const RENDER_QUANTUM_FRAMES : Int32 = 128
+
+pub fn bridge_analyser_get_byte_freq(Int32, Int32, Int32) -> Bytes
+
+pub fn bridge_analyser_get_byte_time(Int32, Int32, Int32) -> Bytes
+
+pub fn bridge_analyser_get_float_freq(Int32, Int32, Int32) -> Bytes
+
+pub fn bridge_analyser_get_float_time(Int32, Int32, Int32) -> Bytes
+
+pub fn bridge_bind_source_buffer(Int32, Int32, Int32) -> Int32
+
+pub fn bridge_biquad_frequency_response(Int32, Int32, BytesView) -> Bytes
+
+pub fn bridge_connect_node(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn bridge_connect_param(Int32, Int32, Int32, String, Int32) -> Int32
+
+pub fn bridge_create_buffer(Int32, Int32, Int32, Double) -> Int32
+
+pub fn bridge_create_context(Double, Int32, Int32) -> Int32
+
+pub fn bridge_create_node(Int32, Int32, Double, Double, String) -> Int32
+
+pub fn bridge_decode_wav_to_buffer(Int32, BytesView) -> Int32
+
+pub fn bridge_destination_node_id(Int32) -> Int32
+
+pub fn bridge_destroy_context(Int32) -> Int32
+
+pub fn bridge_disconnect_node(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn bridge_disconnect_param(Int32, Int32, Int32, String, Int32) -> Int32
+
+pub fn bridge_get_buffer_channel_f32_le(Int32, Int32, Int32) -> Bytes
+
+pub fn bridge_get_buffer_channels(Int32, Int32) -> Int32
+
+pub fn bridge_get_buffer_length(Int32, Int32) -> Int32
+
+pub fn bridge_get_buffer_sample_rate(Int32, Int32) -> Double
+
+pub fn bridge_get_channels(Int32) -> Int32
+
+pub fn bridge_get_current_time(Int32) -> Double
+
+pub fn bridge_get_node_prop_num(Int32, Int32, String) -> Double
+
+pub fn bridge_get_node_prop_str(Int32, Int32, String) -> String
+
+pub fn bridge_get_sample_rate(Int32) -> Double
+
+pub fn bridge_get_state(Int32) -> Int32
+
+pub fn bridge_last_error() -> String
+
+pub fn bridge_param_get_value(Int32, Int32, String) -> Double
+
+pub fn bridge_param_schedule(Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
+
+pub fn bridge_pump_interleaved_f32_le(Int32, Int32) -> Bytes
+
+pub fn bridge_render_offline_f32_le(Int32, Int32) -> Bytes
+
+pub fn bridge_set_buffer_channel_f32_le(Int32, Int32, Int32, BytesView) -> Int32
+
+pub fn bridge_set_node_prop_num(Int32, Int32, String, Double) -> Int32
+
+pub fn bridge_set_node_prop_str(Int32, Int32, String, String) -> Int32
+
+pub fn bridge_set_periodic_wave_coeffs(Int32, Int32, BytesView, BytesView, Bool) -> Int32
+
+pub fn bridge_set_state(Int32, Int32) -> Int32
+
+pub fn bridge_start_node(Int32, Int32, Double, Double, Double) -> Int32
+
+pub fn bridge_stop_node(Int32, Int32, Double) -> Int32
+
+pub fn decode_wav_bytes(BytesView) -> AudioBuffer raise AudioError
+
+pub fn encode_audio_buffer_wav(AudioBuffer) -> Bytes raise AudioError
+
+pub fn encode_audio_buffer_wav_f32(AudioBuffer) -> Bytes raise AudioError
+
+pub fn run_async_task(async () -> Unit noraise) -> Unit
+
+pub fn version() -> String
+
+// Errors
+pub(all) suberror AudioError {
+  InvalidState(String)
+  NotSupported(String)
+  IndexSize(String)
+  InvalidAccess(String)
+  EncodingError(String)
+  RangeError(String)
+  InvalidWav(String)
+}
+pub fn AudioError::output(Self, &Logger) -> Unit
+pub fn AudioError::to_string(Self) -> String
+pub impl Show for AudioError
+
+// Types and methods
+pub struct AnalyserNode {
+  // private fields
+}
+pub fn[D : AudioNode] AnalyserNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn AnalyserNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] AnalyserNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn AnalyserNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] AnalyserNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn AnalyserNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn AnalyserNode::fft_size(Self) -> Int32
+pub fn AnalyserNode::frequency_bin_count(Self) -> Int32
+pub fn AnalyserNode::get_byte_frequency_data(Self, FixedArray[Byte]) -> Unit
+pub fn AnalyserNode::get_byte_time_domain_data(Self, FixedArray[Byte]) -> Unit
+pub fn AnalyserNode::get_float_frequency_data(Self, FixedArray[Float]) -> Unit
+pub fn AnalyserNode::get_float_time_domain_data(Self, FixedArray[Float]) -> Unit
+pub fn AnalyserNode::max_decibels(Self) -> Double
+pub fn AnalyserNode::min_decibels(Self) -> Double
+pub fn AnalyserNode::node_id(Self) -> Int32
+pub fn AnalyserNode::set_fft_size(Self, Int32) -> Unit raise AudioError
+pub fn AnalyserNode::set_max_decibels(Self, Double) -> Unit raise AudioError
+pub fn AnalyserNode::set_min_decibels(Self, Double) -> Unit raise AudioError
+pub fn AnalyserNode::set_smoothing_time_constant(Self, Double) -> Unit raise AudioError
+pub fn AnalyserNode::smoothing_time_constant(Self) -> Double
+pub impl AudioNode for AnalyserNode
+
+pub struct AudioBuffer {
+  // private fields
+}
+pub fn AudioBuffer::copy_from_channel(Self, FixedArray[Float], Int32, buffer_offset? : Int32) -> Unit raise AudioError
+pub fn AudioBuffer::copy_to_channel(Self, ArrayView[Float], Int32, buffer_offset? : Int32) -> Unit raise AudioError
+pub fn AudioBuffer::duration(Self) -> Double
+pub fn AudioBuffer::from_planar(ArrayView[FixedArray[Float]], sample_rate~ : Double) -> Self raise AudioError
+pub fn AudioBuffer::get_channel_data(Self, Int32) -> FixedArray[Float] raise AudioError
+pub fn AudioBuffer::length(Self) -> Int32
+pub fn AudioBuffer::new(number_of_channels~ : Int32, length~ : Int32, sample_rate~ : Double) -> Self raise AudioError
+pub fn AudioBuffer::number_of_channels(Self) -> Int32
+pub fn AudioBuffer::resample(Self, Double) -> Self raise AudioError
+pub fn AudioBuffer::sample_rate(Self) -> Double
+pub fn AudioBuffer::to_interleaved_f32(Self) -> FixedArray[Float]
+
+pub struct AudioBufferSourceNode {
+  // private fields
+}
+pub fn AudioBufferSourceNode::buffer(Self) -> AudioBuffer?
+pub fn[D : AudioNode] AudioBufferSourceNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn AudioBufferSourceNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] AudioBufferSourceNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn AudioBufferSourceNode::detune(Self) -> AudioParam
+pub fn AudioBufferSourceNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] AudioBufferSourceNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn AudioBufferSourceNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn AudioBufferSourceNode::loop_(Self) -> Bool
+pub fn AudioBufferSourceNode::loop_end(Self) -> Double
+pub fn AudioBufferSourceNode::loop_start(Self) -> Double
+pub fn AudioBufferSourceNode::node_id(Self) -> Int32
+pub fn AudioBufferSourceNode::playback_rate(Self) -> AudioParam
+pub fn AudioBufferSourceNode::set_buffer(Self, AudioBuffer?) -> Unit raise AudioError
+pub fn AudioBufferSourceNode::set_loop(Self, Bool) -> Unit
+pub fn AudioBufferSourceNode::set_loop_end(Self, Double) -> Unit
+pub fn AudioBufferSourceNode::set_loop_start(Self, Double) -> Unit
+pub fn AudioBufferSourceNode::start(Self, when? : Double, offset? : Double, duration? : Double) -> Unit raise AudioError
+pub fn AudioBufferSourceNode::stop(Self, when? : Double) -> Unit raise AudioError
+pub impl AudioNode for AudioBufferSourceNode
+
+pub struct AudioContext {
+  // private fields
+}
+pub fn AudioContext::as_base(Self) -> BaseAudioContext
+pub fn AudioContext::backend_name(Self) -> String
+pub fn AudioContext::base_latency(Self) -> Double
+pub fn AudioContext::channels(Self) -> Int32
+pub async fn AudioContext::close(Self) -> Unit raise AudioError
+pub fn AudioContext::close_sync(Self) -> Unit
+pub fn AudioContext::create_analyser(Self) -> AnalyserNode
+pub fn AudioContext::create_biquad_filter(Self) -> BiquadFilterNode
+pub fn AudioContext::create_buffer(Self, Int32, Int32, Double) -> AudioBuffer raise AudioError
+pub fn AudioContext::create_buffer_source(Self) -> AudioBufferSourceNode
+pub fn AudioContext::create_channel_merger(Self, number_of_inputs? : Int32) -> ChannelMergerNode raise AudioError
+pub fn AudioContext::create_channel_splitter(Self, number_of_outputs? : Int32) -> ChannelSplitterNode raise AudioError
+pub fn AudioContext::create_constant_source(Self) -> ConstantSourceNode
+pub fn AudioContext::create_convolver(Self) -> ConvolverNode
+pub fn AudioContext::create_delay(Self, max_delay_time? : Double) -> DelayNode raise AudioError
+pub fn AudioContext::create_dynamics_compressor(Self) -> DynamicsCompressorNode
+pub fn AudioContext::create_gain(Self) -> GainNode
+pub fn AudioContext::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn AudioContext::create_oscillator(Self) -> OscillatorNode
+pub fn AudioContext::create_panner(Self) -> PannerNode
+pub fn AudioContext::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
+pub fn AudioContext::create_stereo_panner(Self) -> StereoPannerNode
+pub fn AudioContext::create_wave_shaper(Self) -> WaveShaperNode
+pub fn AudioContext::current_time(Self) -> Double
+pub async fn AudioContext::decode_audio_data(Self, BytesView) -> AudioBuffer raise AudioError
+pub fn AudioContext::destination(Self) -> AudioDestinationNode
+pub fn AudioContext::get_output_timestamp(Self) -> AudioTimestamp
+pub fn AudioContext::listener(Self) -> AudioListener
+pub fn AudioContext::new(sample_rate? : Double, channels? : Int32, driver? : &AudioOutputDriver, backend? : &AudioBackend) -> Self raise AudioError
+pub fn AudioContext::output_latency(Self) -> Double
+pub fn AudioContext::pump(Self, max_quanta? : Int32) -> Int32
+pub async fn AudioContext::resume_(Self) -> Unit raise AudioError
+pub fn AudioContext::resume_sync(Self) -> Unit raise AudioError
+pub fn AudioContext::sample_rate(Self) -> Double
+pub fn AudioContext::state(Self) -> AudioContextState
+pub async fn AudioContext::suspend(Self) -> Unit raise AudioError
+pub fn AudioContext::suspend_sync(Self) -> Unit raise AudioError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AudioContextState {
+  Suspended
+  Running
+  Closed
+}
+pub fn AudioContextState::equal(Self, Self) -> Bool
+pub fn AudioContextState::not_equal(Self, Self) -> Bool
+pub fn AudioContextState::output(Self, &Logger) -> Unit
+pub fn AudioContextState::to_repr(Self) -> @debug.Repr
+pub fn AudioContextState::to_string(Self) -> String
+pub impl Show for AudioContextState
+
+pub struct AudioDestinationNode {
+  // private fields
+}
+pub fn AudioDestinationNode::channel_count(Self) -> Int32
+pub fn AudioDestinationNode::max_channel_count(Self) -> Int32
+pub fn AudioDestinationNode::node_id(Self) -> Int32
+pub impl AudioNode for AudioDestinationNode
+
+pub struct AudioGraph {
+  // private fields
+}
+pub fn AudioGraph::channels(Self) -> Int32
+pub fn AudioGraph::close(Self) -> Unit
+pub fn[S : AudioNode, D : AudioNode] AudioGraph::connect(Self, S, D, output? : Int32, input? : Int32) -> Unit
+pub fn[S : AudioNode] AudioGraph::connect_param(Self, S, AudioParam, output? : Int32) -> Unit
+pub fn AudioGraph::create_analyser(Self) -> AnalyserNode
+pub fn AudioGraph::create_biquad_filter(Self) -> BiquadFilterNode
+pub fn AudioGraph::create_buffer(Self, Int32, Int32, Double) -> AudioBuffer raise AudioError
+pub fn AudioGraph::create_buffer_source(Self) -> AudioBufferSourceNode
+pub fn AudioGraph::create_channel_merger(Self, number_of_inputs? : Int32) -> ChannelMergerNode raise AudioError
+pub fn AudioGraph::create_channel_splitter(Self, number_of_outputs? : Int32) -> ChannelSplitterNode raise AudioError
+pub fn AudioGraph::create_constant_source(Self) -> ConstantSourceNode
+pub fn AudioGraph::create_convolver(Self) -> ConvolverNode
+pub fn AudioGraph::create_delay(Self, max_delay_time? : Double) -> DelayNode raise AudioError
+pub fn AudioGraph::create_dynamics_compressor(Self) -> DynamicsCompressorNode
+pub fn AudioGraph::create_gain(Self) -> GainNode
+pub fn AudioGraph::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn AudioGraph::create_oscillator(Self) -> OscillatorNode
+pub fn AudioGraph::create_panner(Self) -> PannerNode
+pub fn AudioGraph::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
+pub fn AudioGraph::create_stereo_panner(Self) -> StereoPannerNode
+pub fn AudioGraph::create_wave_shaper(Self) -> WaveShaperNode
+pub fn AudioGraph::current_frame(Self) -> Int64
+pub fn AudioGraph::current_time(Self) -> Double
+pub fn AudioGraph::destination(Self) -> AudioDestinationNode
+pub fn[S : AudioNode] AudioGraph::disconnect(Self, S) -> Unit
+pub fn[S : AudioNode, D : AudioNode] AudioGraph::disconnect_from(Self, S, D, output? : Int32, input? : Int32) -> Unit
+pub fn[S : AudioNode] AudioGraph::disconnect_param(Self, S, AudioParam, output? : Int32) -> Unit
+pub fn AudioGraph::listener(Self) -> AudioListener
+pub fn AudioGraph::new(sample_rate? : Double, channels? : Int32) -> Self raise AudioError
+pub fn AudioGraph::render_offline_buffer(Self, Int32) -> AudioBuffer raise AudioError
+pub fn AudioGraph::render_offline_interleaved(Self, Int32) -> FixedArray[Float] raise AudioError
+pub fn AudioGraph::render_quantum_interleaved_f32(Self, FixedArray[Float]) -> Int32 raise AudioError
+pub fn AudioGraph::render_quantum_planar(Self) -> Array[FixedArray[Float]]
+pub fn AudioGraph::resume_ctx(Self) -> Unit raise AudioError
+pub fn AudioGraph::sample_rate(Self) -> Double
+pub fn[N : AudioNode] AudioGraph::set_channel_count(Self, N, Int32) -> Unit raise AudioError
+pub fn[N : AudioNode] AudioGraph::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit
+pub fn[N : AudioNode] AudioGraph::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit
+pub fn AudioGraph::state(Self) -> AudioContextState
+pub fn AudioGraph::suspend_ctx(Self) -> Unit raise AudioError
+pub impl AudioBackend for AudioGraph
+
+pub struct AudioHost {
+  // private fields
+}
+pub fn AudioHost::active_stream_count(Self) -> Int32
+pub fn AudioHost::analyser_get_byte_freq(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioHost::analyser_get_byte_time(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioHost::analyser_get_float_freq(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioHost::analyser_get_float_time(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioHost::backend_name(Self) -> String
+pub fn AudioHost::bind_source_buffer(Self, Int32, Int32, Int32) -> Int32
+pub fn AudioHost::biquad_frequency_response(Self, Int32, Int32, BytesView) -> Bytes
+pub fn AudioHost::close_all(Self) -> Unit
+pub fn AudioHost::connect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
+pub fn AudioHost::connect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
+pub fn AudioHost::create_buffer(Self, Int32, Int32, Int32, Double) -> Int32
+pub fn AudioHost::create_context(Self, Double, Int32, Int32) -> Int32
+pub fn AudioHost::create_node(Self, Int32, Int32, Double, Double, String) -> Int32
+pub fn AudioHost::decode_wav_to_buffer(Self, Int32, BytesView) -> Int32
+pub fn AudioHost::destination_node_id(Self, Int32) -> Int32
+pub fn AudioHost::destroy_context(Self, Int32) -> Int32
+pub fn AudioHost::disconnect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
+pub fn AudioHost::disconnect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
+pub fn AudioHost::get_buffer_channel_f32_le(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioHost::get_buffer_channels(Self, Int32, Int32) -> Int32
+pub fn AudioHost::get_buffer_length(Self, Int32, Int32) -> Int32
+pub fn AudioHost::get_buffer_sample_rate(Self, Int32, Int32) -> Double
+pub fn AudioHost::get_channels(Self, Int32) -> Int32
+pub fn AudioHost::get_current_time(Self, Int32) -> Double
+pub fn AudioHost::get_node_prop_num(Self, Int32, Int32, String) -> Double
+pub fn AudioHost::get_node_prop_str(Self, Int32, Int32, String) -> String
+pub fn AudioHost::get_sample_rate(Self, Int32) -> Double
+pub fn AudioHost::get_state(Self, Int32) -> Int32
+pub fn AudioHost::has_running_live_contexts(Self) -> Bool
+pub fn AudioHost::is_native_output_supported(Self) -> Bool
+pub fn AudioHost::last_error(Self) -> String
+pub fn AudioHost::new(&AudioOutputDriver) -> Self
+pub fn AudioHost::new_with_registry(&AudioOutputDriver, AudioSessionRegistry) -> Self
+pub fn AudioHost::param_get_value(Self, Int32, Int32, String) -> Double
+pub fn AudioHost::param_schedule(Self, Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
+pub fn AudioHost::pump_interleaved_f32_le(Self, Int32, Int32) -> Bytes
+pub fn AudioHost::pump_running_streams(Self, max_quanta_per_stream? : Int32) -> Int32
+pub fn AudioHost::registry(Self) -> AudioSessionRegistry
+pub fn AudioHost::render_offline_f32_le(Self, Int32, Int32) -> Bytes
+pub fn AudioHost::set_buffer_channel_f32_le(Self, Int32, Int32, Int32, BytesView) -> Int32
+pub fn AudioHost::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
+pub fn AudioHost::set_node_prop_str(Self, Int32, Int32, String, String) -> Int32
+pub fn AudioHost::set_periodic_wave_coeffs(Self, Int32, Int32, BytesView, BytesView, Bool) -> Int32
+pub fn AudioHost::set_state(Self, Int32, Int32) -> Int32
+pub fn AudioHost::start_node(Self, Int32, Int32, Double, Double, Double) -> Int32
+pub fn AudioHost::stop_node(Self, Int32, Int32, Double) -> Int32
+
+pub struct AudioListener {
+  // private fields
+}
+pub fn AudioListener::forward_x(Self) -> AudioParam
+pub fn AudioListener::forward_y(Self) -> AudioParam
+pub fn AudioListener::forward_z(Self) -> AudioParam
+pub fn AudioListener::position_x(Self) -> AudioParam
+pub fn AudioListener::position_y(Self) -> AudioParam
+pub fn AudioListener::position_z(Self) -> AudioParam
+pub fn AudioListener::set_orientation(Self, Double, Double, Double, Double, Double, Double) -> Unit
+pub fn AudioListener::set_position(Self, Double, Double, Double) -> Unit
+pub fn AudioListener::up_x(Self) -> AudioParam
+pub fn AudioListener::up_y(Self) -> AudioParam
+pub fn AudioListener::up_z(Self) -> AudioParam
+
+pub struct AudioParam {
+  // private fields
+}
+pub fn AudioParam::automation_rate(Self) -> AutomationRate
+pub fn AudioParam::cancel_and_hold_at_time(Self, Double) -> Self raise AudioError
+pub fn AudioParam::cancel_scheduled_values(Self, Double) -> Self raise AudioError
+pub fn AudioParam::default_value(Self) -> Double
+pub fn AudioParam::exponential_ramp_to_value_at_time(Self, Double, Double) -> Self raise AudioError
+pub fn AudioParam::linear_ramp_to_value_at_time(Self, Double, Double) -> Self raise AudioError
+pub fn AudioParam::max_value(Self) -> Double
+pub fn AudioParam::min_value(Self) -> Double
+pub fn AudioParam::set_automation_rate(Self, AutomationRate) -> Unit
+pub fn AudioParam::set_target_at_time(Self, Double, Double, Double) -> Self raise AudioError
+pub fn AudioParam::set_value(Self, Double) -> Unit
+pub fn AudioParam::set_value_at_time(Self, Double, Double) -> Self raise AudioError
+pub fn AudioParam::set_value_curve_at_time(Self, ArrayView[Double], Double, Double) -> Self raise AudioError
+pub fn AudioParam::value(Self) -> Double
+
+pub struct AudioSessionRegistry {
+  // private fields
+}
+pub fn AudioSessionRegistry::analyser_get_byte_freq(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::analyser_get_byte_time(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::analyser_get_float_freq(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::analyser_get_float_time(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::bind_source_buffer(Self, Int32, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::biquad_frequency_response(Self, Int32, Int32, BytesView) -> Bytes
+pub fn AudioSessionRegistry::close_all(Self) -> Unit
+pub fn AudioSessionRegistry::connect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::connect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
+pub fn AudioSessionRegistry::create_buffer(Self, Int32, Int32, Int32, Double) -> Int32
+pub fn AudioSessionRegistry::create_context(Self, Double, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::create_node(Self, Int32, Int32, Double, Double, String) -> Int32
+pub fn AudioSessionRegistry::decode_wav_to_buffer(Self, Int32, BytesView) -> Int32
+pub fn AudioSessionRegistry::destination_node_id(Self, Int32) -> Int32
+pub fn AudioSessionRegistry::destroy_context(Self, Int32) -> Int32
+pub fn AudioSessionRegistry::disconnect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::disconnect_param(Self, Int32, Int32, Int32, String, Int32) -> Int32
+pub fn AudioSessionRegistry::get_buffer_channel_f32_le(Self, Int32, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::get_buffer_channels(Self, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::get_buffer_length(Self, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::get_buffer_sample_rate(Self, Int32, Int32) -> Double
+pub fn AudioSessionRegistry::get_channels(Self, Int32) -> Int32
+pub fn AudioSessionRegistry::get_current_time(Self, Int32) -> Double
+pub fn AudioSessionRegistry::get_node_prop_num(Self, Int32, Int32, String) -> Double
+pub fn AudioSessionRegistry::get_node_prop_str(Self, Int32, Int32, String) -> String
+pub fn AudioSessionRegistry::get_sample_rate(Self, Int32) -> Double
+pub fn AudioSessionRegistry::get_state(Self, Int32) -> Int32
+pub fn AudioSessionRegistry::last_error(Self) -> String
+pub fn AudioSessionRegistry::new() -> Self
+pub fn AudioSessionRegistry::param_get_value(Self, Int32, Int32, String) -> Double
+pub fn AudioSessionRegistry::param_schedule(Self, Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
+pub fn AudioSessionRegistry::pump_interleaved_f32_le(Self, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::render_offline_f32_le(Self, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::set_buffer_channel_f32_le(Self, Int32, Int32, Int32, BytesView) -> Int32
+pub fn AudioSessionRegistry::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
+pub fn AudioSessionRegistry::set_node_prop_str(Self, Int32, Int32, String, String) -> Int32
+pub fn AudioSessionRegistry::set_periodic_wave_coeffs(Self, Int32, Int32, BytesView, BytesView, Bool) -> Int32
+pub fn AudioSessionRegistry::set_state(Self, Int32, Int32) -> Int32
+pub fn AudioSessionRegistry::start_node(Self, Int32, Int32, Double, Double, Double) -> Int32
+pub fn AudioSessionRegistry::stop_node(Self, Int32, Int32, Double) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AudioTimestamp {
+  context_time : Double
+  performance_time : Double
+}
+pub fn AudioTimestamp::equal(Self, Self) -> Bool
+pub fn AudioTimestamp::not_equal(Self, Self) -> Bool
+pub fn AudioTimestamp::output(Self, &Logger) -> Unit
+pub fn AudioTimestamp::to_repr(Self) -> @debug.Repr
+pub fn AudioTimestamp::to_string(Self) -> String
+pub impl Show for AudioTimestamp
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AutomationRate {
+  ARate
+  KRate
+}
+pub fn AutomationRate::equal(Self, Self) -> Bool
+pub fn AutomationRate::not_equal(Self, Self) -> Bool
+pub fn AutomationRate::output(Self, &Logger) -> Unit
+pub fn AutomationRate::to_repr(Self) -> @debug.Repr
+pub fn AutomationRate::to_string(Self) -> String
+pub impl Show for AutomationRate
+
+pub struct BaseAudioContext {
+  // private fields
+}
+pub fn BaseAudioContext::backend_name(Self) -> String
+pub fn BaseAudioContext::channels(Self) -> Int32
+pub fn BaseAudioContext::create_analyser(Self) -> AnalyserNode
+pub fn BaseAudioContext::create_biquad_filter(Self) -> BiquadFilterNode
+pub fn BaseAudioContext::create_buffer(Self, Int32, Int32, Double) -> AudioBuffer raise AudioError
+pub fn BaseAudioContext::create_buffer_source(Self) -> AudioBufferSourceNode
+pub fn BaseAudioContext::create_channel_merger(Self, number_of_inputs? : Int32) -> ChannelMergerNode raise AudioError
+pub fn BaseAudioContext::create_channel_splitter(Self, number_of_outputs? : Int32) -> ChannelSplitterNode raise AudioError
+pub fn BaseAudioContext::create_constant_source(Self) -> ConstantSourceNode
+pub fn BaseAudioContext::create_convolver(Self) -> ConvolverNode
+pub fn BaseAudioContext::create_delay(Self, max_delay_time? : Double) -> DelayNode raise AudioError
+pub fn BaseAudioContext::create_dynamics_compressor(Self) -> DynamicsCompressorNode
+pub fn BaseAudioContext::create_gain(Self) -> GainNode
+pub fn BaseAudioContext::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn BaseAudioContext::create_oscillator(Self) -> OscillatorNode
+pub fn BaseAudioContext::create_panner(Self) -> PannerNode
+pub fn BaseAudioContext::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
+pub fn BaseAudioContext::create_stereo_panner(Self) -> StereoPannerNode
+pub fn BaseAudioContext::create_wave_shaper(Self) -> WaveShaperNode
+pub fn BaseAudioContext::current_time(Self) -> Double
+pub async fn BaseAudioContext::decode_audio_data(Self, BytesView) -> AudioBuffer raise AudioError
+pub fn BaseAudioContext::decode_audio_data_sync(Self, BytesView) -> AudioBuffer raise AudioError
+pub fn BaseAudioContext::destination(Self) -> AudioDestinationNode
+pub fn BaseAudioContext::listener(Self) -> AudioListener
+pub fn BaseAudioContext::sample_rate(Self) -> Double
+pub fn[N : AudioNode] BaseAudioContext::set_channel_count(Self, N, Int32) -> Unit raise AudioError
+pub fn[N : AudioNode] BaseAudioContext::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit
+pub fn[N : AudioNode] BaseAudioContext::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit
+pub fn BaseAudioContext::state(Self) -> AudioContextState
+
+pub struct BiquadFilterNode {
+  // private fields
+}
+pub fn[D : AudioNode] BiquadFilterNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn BiquadFilterNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] BiquadFilterNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn BiquadFilterNode::detune(Self) -> AudioParam
+pub fn BiquadFilterNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] BiquadFilterNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn BiquadFilterNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn BiquadFilterNode::filter_type(Self) -> BiquadFilterType
+pub fn BiquadFilterNode::frequency(Self) -> AudioParam
+pub fn BiquadFilterNode::gain(Self) -> AudioParam
+pub fn BiquadFilterNode::get_frequency_response(Self, ArrayView[Float], FixedArray[Float], FixedArray[Float]) -> Unit raise AudioError
+pub fn BiquadFilterNode::node_id(Self) -> Int32
+pub fn BiquadFilterNode::q(Self) -> AudioParam
+pub fn BiquadFilterNode::set_type(Self, BiquadFilterType) -> Unit
+pub impl AudioNode for BiquadFilterNode
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BiquadFilterType {
+  Lowpass
+  Highpass
+  Bandpass
+  Lowshelf
+  Highshelf
+  Peaking
+  Notch
+  Allpass
+}
+pub fn BiquadFilterType::equal(Self, Self) -> Bool
+pub fn BiquadFilterType::not_equal(Self, Self) -> Bool
+pub fn BiquadFilterType::output(Self, &Logger) -> Unit
+pub fn BiquadFilterType::to_repr(Self) -> @debug.Repr
+pub fn BiquadFilterType::to_string(Self) -> String
+pub impl Show for BiquadFilterType
+
+pub struct CaptureAudioOutputDriver {
+  // private fields
+}
+pub fn CaptureAudioOutputDriver::last_stream(Self) -> CaptureAudioOutputStream?
+pub fn CaptureAudioOutputDriver::new() -> Self
+pub impl AudioOutputDriver for CaptureAudioOutputDriver
+
+pub struct CaptureAudioOutputStream {
+  // private fields
+}
+pub fn CaptureAudioOutputStream::captured_frames(Self) -> Int32
+pub fn CaptureAudioOutputStream::captured_samples(Self) -> FixedArray[Float]
+pub fn CaptureAudioOutputStream::is_running(Self) -> Bool
+pub fn CaptureAudioOutputStream::new(sample_rate? : Double, channels? : Int32) -> Self
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ChannelCountMode {
+  Max
+  ClampedMax
+  Explicit
+}
+pub fn ChannelCountMode::equal(Self, Self) -> Bool
+pub fn ChannelCountMode::not_equal(Self, Self) -> Bool
+pub fn ChannelCountMode::output(Self, &Logger) -> Unit
+pub fn ChannelCountMode::to_repr(Self) -> @debug.Repr
+pub fn ChannelCountMode::to_string(Self) -> String
+pub impl Show for ChannelCountMode
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ChannelInterpretation {
+  Speakers
+  Discrete
+}
+pub fn ChannelInterpretation::equal(Self, Self) -> Bool
+pub fn ChannelInterpretation::not_equal(Self, Self) -> Bool
+pub fn ChannelInterpretation::output(Self, &Logger) -> Unit
+pub fn ChannelInterpretation::to_repr(Self) -> @debug.Repr
+pub fn ChannelInterpretation::to_string(Self) -> String
+pub impl Show for ChannelInterpretation
+
+pub struct ChannelMergerNode {
+  // private fields
+}
+pub fn[D : AudioNode] ChannelMergerNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ChannelMergerNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] ChannelMergerNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn ChannelMergerNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] ChannelMergerNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ChannelMergerNode::node_id(Self) -> Int32
+pub fn ChannelMergerNode::number_of_inputs(Self) -> Int32
+pub impl AudioNode for ChannelMergerNode
+
+pub struct ChannelSplitterNode {
+  // private fields
+}
+pub fn[D : AudioNode] ChannelSplitterNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ChannelSplitterNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] ChannelSplitterNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn ChannelSplitterNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] ChannelSplitterNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ChannelSplitterNode::disconnect_output(Self, Int32) -> Unit
+pub fn ChannelSplitterNode::node_id(Self) -> Int32
+pub fn ChannelSplitterNode::number_of_outputs(Self) -> Int32
+pub impl AudioNode for ChannelSplitterNode
+
+pub struct ConstantSourceNode {
+  // private fields
+}
+pub fn[D : AudioNode] ConstantSourceNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ConstantSourceNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] ConstantSourceNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn ConstantSourceNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] ConstantSourceNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ConstantSourceNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn ConstantSourceNode::node_id(Self) -> Int32
+pub fn ConstantSourceNode::offset(Self) -> AudioParam
+pub fn ConstantSourceNode::start(Self, when? : Double) -> Unit raise AudioError
+pub fn ConstantSourceNode::stop(Self, when? : Double) -> Unit raise AudioError
+pub impl AudioNode for ConstantSourceNode
+
+pub struct ConvolverNode {
+  // private fields
+}
+pub fn ConvolverNode::buffer(Self) -> AudioBuffer?
+pub fn[D : AudioNode] ConvolverNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ConvolverNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] ConvolverNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn ConvolverNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] ConvolverNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn ConvolverNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn ConvolverNode::node_id(Self) -> Int32
+pub fn ConvolverNode::normalize(Self) -> Bool
+pub fn ConvolverNode::set_buffer(Self, AudioBuffer?) -> Unit raise AudioError
+pub fn ConvolverNode::set_normalize(Self, Bool) -> Unit
+pub impl AudioNode for ConvolverNode
+
+pub struct DelayNode {
+  // private fields
+}
+pub fn[D : AudioNode] DelayNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn DelayNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] DelayNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn DelayNode::delay_time(Self) -> AudioParam
+pub fn DelayNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] DelayNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn DelayNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn DelayNode::max_delay_time(Self) -> Double
+pub fn DelayNode::node_id(Self) -> Int32
+pub impl AudioNode for DelayNode
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DistanceModelType {
+  Linear
+  Inverse
+  Exponential
+}
+pub fn DistanceModelType::equal(Self, Self) -> Bool
+pub fn DistanceModelType::not_equal(Self, Self) -> Bool
+pub fn DistanceModelType::output(Self, &Logger) -> Unit
+pub fn DistanceModelType::to_repr(Self) -> @debug.Repr
+pub fn DistanceModelType::to_string(Self) -> String
+pub impl Show for DistanceModelType
+
+pub struct DynamicsCompressorNode {
+  // private fields
+}
+pub fn DynamicsCompressorNode::attack(Self) -> AudioParam
+pub fn[D : AudioNode] DynamicsCompressorNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn DynamicsCompressorNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] DynamicsCompressorNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn DynamicsCompressorNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] DynamicsCompressorNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn DynamicsCompressorNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn DynamicsCompressorNode::knee(Self) -> AudioParam
+pub fn DynamicsCompressorNode::node_id(Self) -> Int32
+pub fn DynamicsCompressorNode::ratio(Self) -> AudioParam
+pub fn DynamicsCompressorNode::reduction(Self) -> Double
+pub fn DynamicsCompressorNode::release(Self) -> AudioParam
+pub fn DynamicsCompressorNode::threshold(Self) -> AudioParam
+pub impl AudioNode for DynamicsCompressorNode
+
+pub struct GainNode {
+  // private fields
+}
+pub fn[D : AudioNode] GainNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn GainNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] GainNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn GainNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] GainNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn GainNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn GainNode::gain(Self) -> AudioParam
+pub fn GainNode::node_id(Self) -> Int32
+pub impl AudioNode for GainNode
+
+pub struct IIRFilterNode {
+  // private fields
+}
+pub fn[D : AudioNode] IIRFilterNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn IIRFilterNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] IIRFilterNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn IIRFilterNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] IIRFilterNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn IIRFilterNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn IIRFilterNode::get_frequency_response(Self, ArrayView[Float], FixedArray[Float], FixedArray[Float]) -> Unit raise AudioError
+pub fn IIRFilterNode::node_id(Self) -> Int32
+pub impl AudioNode for IIRFilterNode
+
+pub struct NullAudioOutputDriver {
+}
+pub fn NullAudioOutputDriver::new() -> Self
+pub impl AudioOutputDriver for NullAudioOutputDriver
+
+pub struct NullAudioOutputStream {
+  // private fields
+}
+pub fn NullAudioOutputStream::new(sample_rate? : Double, channels? : Int32) -> Self
+pub impl AudioOutputStreamHandle for NullAudioOutputStream
+
+pub struct OfflineAudioContext {
+  // private fields
+}
+pub fn OfflineAudioContext::as_base(Self) -> BaseAudioContext
+pub fn OfflineAudioContext::backend_name(Self) -> String
+pub fn OfflineAudioContext::channels(Self) -> Int32
+pub fn OfflineAudioContext::create_analyser(Self) -> AnalyserNode
+pub fn OfflineAudioContext::create_biquad_filter(Self) -> BiquadFilterNode
+pub fn OfflineAudioContext::create_buffer(Self, Int32, Int32, Double) -> AudioBuffer raise AudioError
+pub fn OfflineAudioContext::create_buffer_source(Self) -> AudioBufferSourceNode
+pub fn OfflineAudioContext::create_channel_merger(Self, number_of_inputs? : Int32) -> ChannelMergerNode raise AudioError
+pub fn OfflineAudioContext::create_channel_splitter(Self, number_of_outputs? : Int32) -> ChannelSplitterNode raise AudioError
+pub fn OfflineAudioContext::create_constant_source(Self) -> ConstantSourceNode
+pub fn OfflineAudioContext::create_convolver(Self) -> ConvolverNode
+pub fn OfflineAudioContext::create_delay(Self, max_delay_time? : Double) -> DelayNode raise AudioError
+pub fn OfflineAudioContext::create_dynamics_compressor(Self) -> DynamicsCompressorNode
+pub fn OfflineAudioContext::create_gain(Self) -> GainNode
+pub fn OfflineAudioContext::create_iir_filter(Self, ArrayView[Double], ArrayView[Double]) -> IIRFilterNode raise AudioError
+pub fn OfflineAudioContext::create_oscillator(Self) -> OscillatorNode
+pub fn OfflineAudioContext::create_panner(Self) -> PannerNode
+pub fn OfflineAudioContext::create_periodic_wave(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> PeriodicWave raise AudioError
+pub fn OfflineAudioContext::create_stereo_panner(Self) -> StereoPannerNode
+pub fn OfflineAudioContext::create_wave_shaper(Self) -> WaveShaperNode
+pub fn OfflineAudioContext::current_time(Self) -> Double
+pub async fn OfflineAudioContext::decode_audio_data(Self, BytesView) -> AudioBuffer raise AudioError
+pub fn OfflineAudioContext::destination(Self) -> AudioDestinationNode
+pub fn OfflineAudioContext::length(Self) -> Int32
+pub fn OfflineAudioContext::listener(Self) -> AudioListener
+pub fn OfflineAudioContext::new(number_of_channels~ : Int32, length~ : Int32, sample_rate~ : Double, backend? : &AudioBackend) -> Self raise AudioError
+pub fn OfflineAudioContext::sample_rate(Self) -> Double
+pub async fn OfflineAudioContext::start_rendering(Self) -> AudioBuffer raise AudioError
+pub fn OfflineAudioContext::start_rendering_sync(Self) -> AudioBuffer raise AudioError
+pub fn OfflineAudioContext::state(Self) -> AudioContextState
+
+pub struct OscillatorNode {
+  // private fields
+}
+pub fn[D : AudioNode] OscillatorNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn OscillatorNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] OscillatorNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn OscillatorNode::detune(Self) -> AudioParam
+pub fn OscillatorNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] OscillatorNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn OscillatorNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn OscillatorNode::frequency(Self) -> AudioParam
+pub fn OscillatorNode::node_id(Self) -> Int32
+pub fn OscillatorNode::osc_type(Self) -> OscillatorType
+pub fn OscillatorNode::set_periodic_wave(Self, PeriodicWave) -> Unit raise AudioError
+pub fn OscillatorNode::set_periodic_wave_coeffs(Self, ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> Unit raise AudioError
+pub fn OscillatorNode::set_type(Self, OscillatorType) -> Unit
+pub fn OscillatorNode::start(Self, when? : Double) -> Unit raise AudioError
+pub fn OscillatorNode::stop(Self, when? : Double) -> Unit raise AudioError
+pub impl AudioNode for OscillatorNode
+
+#derive(Eq, @debug.Debug)
+pub(all) enum OscillatorType {
+  Sine
+  Square
+  Sawtooth
+  Triangle
+  Custom
+}
+pub fn OscillatorType::equal(Self, Self) -> Bool
+pub fn OscillatorType::not_equal(Self, Self) -> Bool
+pub fn OscillatorType::output(Self, &Logger) -> Unit
+pub fn OscillatorType::to_repr(Self) -> @debug.Repr
+pub fn OscillatorType::to_string(Self) -> String
+pub impl Show for OscillatorType
+
+#derive(Eq, @debug.Debug)
+pub(all) enum OverSampleType {
+  None_
+  TwoX
+  FourX
+}
+pub fn OverSampleType::equal(Self, Self) -> Bool
+pub fn OverSampleType::not_equal(Self, Self) -> Bool
+pub fn OverSampleType::output(Self, &Logger) -> Unit
+pub fn OverSampleType::to_repr(Self) -> @debug.Repr
+pub fn OverSampleType::to_string(Self) -> String
+pub impl Show for OverSampleType
+
+pub struct PannerNode {
+  // private fields
+}
+pub fn PannerNode::cone_inner_angle(Self) -> Double
+pub fn PannerNode::cone_outer_angle(Self) -> Double
+pub fn PannerNode::cone_outer_gain(Self) -> Double
+pub fn[D : AudioNode] PannerNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn PannerNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] PannerNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn PannerNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] PannerNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn PannerNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn PannerNode::distance_model(Self) -> DistanceModelType
+pub fn PannerNode::max_distance(Self) -> Double
+pub fn PannerNode::node_id(Self) -> Int32
+pub fn PannerNode::orientation_x(Self) -> AudioParam
+pub fn PannerNode::orientation_y(Self) -> AudioParam
+pub fn PannerNode::orientation_z(Self) -> AudioParam
+pub fn PannerNode::panning_model(Self) -> PanningModelType
+pub fn PannerNode::position_x(Self) -> AudioParam
+pub fn PannerNode::position_y(Self) -> AudioParam
+pub fn PannerNode::position_z(Self) -> AudioParam
+pub fn PannerNode::ref_distance(Self) -> Double
+pub fn PannerNode::rolloff_factor(Self) -> Double
+pub fn PannerNode::set_cone_inner_angle(Self, Double) -> Unit raise AudioError
+pub fn PannerNode::set_cone_outer_angle(Self, Double) -> Unit raise AudioError
+pub fn PannerNode::set_cone_outer_gain(Self, Double) -> Unit raise AudioError
+pub fn PannerNode::set_distance_model(Self, DistanceModelType) -> Unit
+pub fn PannerNode::set_max_distance(Self, Double) -> Unit raise AudioError
+pub fn PannerNode::set_orientation(Self, Double, Double, Double) -> Unit
+pub fn PannerNode::set_panning_model(Self, PanningModelType) -> Unit
+pub fn PannerNode::set_position(Self, Double, Double, Double) -> Unit
+pub fn PannerNode::set_ref_distance(Self, Double) -> Unit raise AudioError
+pub fn PannerNode::set_rolloff_factor(Self, Double) -> Unit raise AudioError
+pub impl AudioNode for PannerNode
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PanningModelType {
+  Equalpower
+  HRTF
+}
+pub fn PanningModelType::equal(Self, Self) -> Bool
+pub fn PanningModelType::not_equal(Self, Self) -> Bool
+pub fn PanningModelType::output(Self, &Logger) -> Unit
+pub fn PanningModelType::to_repr(Self) -> @debug.Repr
+pub fn PanningModelType::to_string(Self) -> String
+pub impl Show for PanningModelType
+
+pub struct PeriodicWave {
+  // private fields
+}
+pub fn PeriodicWave::disable_normalization(Self) -> Bool
+pub fn PeriodicWave::imag(Self) -> ArrayView[Double]
+pub fn PeriodicWave::new(ArrayView[Double], ArrayView[Double], disable_normalization? : Bool) -> Self raise AudioError
+pub fn PeriodicWave::real(Self) -> ArrayView[Double]
+
+pub struct SoftwareAudioBackend {
+  // private fields
+}
+pub fn SoftwareAudioBackend::headless() -> Self
+pub fn SoftwareAudioBackend::new(&AudioOutputDriver) -> Self
+pub impl AudioBackend for SoftwareAudioBackend
+
+pub struct StereoPannerNode {
+  // private fields
+}
+pub fn[D : AudioNode] StereoPannerNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn StereoPannerNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] StereoPannerNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn StereoPannerNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] StereoPannerNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn StereoPannerNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn StereoPannerNode::node_id(Self) -> Int32
+pub fn StereoPannerNode::pan(Self) -> AudioParam
+pub impl AudioNode for StereoPannerNode
+
+pub struct WaveShaperNode {
+  // private fields
+}
+pub fn[D : AudioNode] WaveShaperNode::connect(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn WaveShaperNode::connect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn[D : AudioNode] WaveShaperNode::connect_to(Self, D, output? : Int32, input? : Int32) -> D
+pub fn WaveShaperNode::disconnect(Self) -> Unit
+pub fn[D : AudioNode] WaveShaperNode::disconnect_from(Self, D, output? : Int32, input? : Int32) -> Unit
+pub fn WaveShaperNode::disconnect_param(Self, AudioParam, output? : Int32) -> Unit
+pub fn WaveShaperNode::node_id(Self) -> Int32
+pub fn WaveShaperNode::oversample(Self) -> OverSampleType
+pub fn WaveShaperNode::set_curve(Self, ArrayView[Float]?) -> Unit raise AudioError
+pub fn WaveShaperNode::set_oversample(Self, OverSampleType) -> Unit
+pub impl AudioNode for WaveShaperNode
+
+// Type aliases
+
+// Traits
+pub(open) trait AudioBackend {
+  fn backend_name(Self) -> String
+  fn create_live_context(Self, Double, Int32) -> Int32 raise AudioError
+  fn create_offline_context(Self, Int32, Int32, Double) -> Int32 raise AudioError
+  fn destroy_context(Self, Int32) -> Unit
+  fn context_sample_rate(Self, Int32) -> Double
+  fn context_channels(Self, Int32) -> Int32
+  fn context_state(Self, Int32) -> AudioContextState
+  fn context_current_time(Self, Int32) -> Double
+  fn context_base_latency(Self, Int32) -> Double
+  fn context_output_latency(Self, Int32) -> Double
+  fn context_destination_id(Self, Int32) -> Int32
+  fn context_pump(Self, Int32, Int32) -> Int32
+  fn context_set_state_cb(Self, Int32, AudioContextState, () -> Unit, (AudioError) -> Unit) -> Unit
+  fn context_start_rendering_cb(Self, Int32, (AudioBuffer) -> Unit, (AudioError) -> Unit) -> Unit
+  fn context_decode_audio_data_cb(Self, Int32, BytesView, (AudioBuffer) -> Unit, (AudioError) -> Unit) -> Unit
+  fn create_gain(Self, Int32) -> Int32
+  fn create_constant_source(Self, Int32) -> Int32
+  fn create_oscillator(Self, Int32) -> Int32
+  fn create_buffer_source(Self, Int32) -> Int32
+  fn create_biquad_filter(Self, Int32) -> Int32
+  fn create_iir_filter(Self, Int32, ArrayView[Double], ArrayView[Double]) -> Int32 raise AudioError
+  fn create_delay(Self, Int32, Double) -> Int32 raise AudioError
+  fn create_wave_shaper(Self, Int32) -> Int32
+  fn create_convolver(Self, Int32) -> Int32
+  fn create_stereo_panner(Self, Int32) -> Int32
+  fn create_panner(Self, Int32) -> Int32
+  fn create_dynamics_compressor(Self, Int32) -> Int32
+  fn create_analyser(Self, Int32) -> Int32
+  fn create_channel_splitter(Self, Int32, Int32) -> Int32 raise AudioError
+  fn create_channel_merger(Self, Int32, Int32) -> Int32 raise AudioError
+  fn connect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Unit
+  fn connect_param(Self, Int32, Int32, Int32, Int32) -> Unit
+  fn disconnect_all(Self, Int32, Int32) -> Unit
+  fn disconnect_output(Self, Int32, Int32, Int32) -> Unit
+  fn disconnect_node(Self, Int32, Int32, Int32, Int32, Int32) -> Unit
+  fn disconnect_param(Self, Int32, Int32, Int32, Int32) -> Unit
+  fn node_channel_count(Self, Int32, Int32) -> Int32
+  fn node_set_channel_count(Self, Int32, Int32, Int32) -> Unit raise AudioError
+  fn node_set_channel_count_mode(Self, Int32, Int32, ChannelCountMode) -> Unit
+  fn node_set_channel_interpretation(Self, Int32, Int32, ChannelInterpretation) -> Unit
+  fn node_param_id(Self, Int32, Int32, String) -> Int32
+  fn listener_param_id(Self, Int32, String) -> Int32
+  fn param_get_value(Self, Int32, Int32) -> Double
+  fn param_set_value(Self, Int32, Int32, Double) -> Unit
+  fn param_get_automation_rate(Self, Int32, Int32) -> AutomationRate
+  fn param_set_automation_rate(Self, Int32, Int32, AutomationRate) -> Unit
+  fn param_set_value_at_time(Self, Int32, Int32, Double, Double) -> Unit raise AudioError
+  fn param_linear_ramp(Self, Int32, Int32, Double, Double) -> Unit raise AudioError
+  fn param_exponential_ramp(Self, Int32, Int32, Double, Double) -> Unit raise AudioError
+  fn param_set_target(Self, Int32, Int32, Double, Double, Double) -> Unit raise AudioError
+  fn param_set_value_curve(Self, Int32, Int32, ArrayView[Double], Double, Double) -> Unit raise AudioError
+  fn param_cancel_scheduled(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn param_cancel_and_hold(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn source_start(Self, Int32, Int32, Double, Double, Bool, Double) -> Unit raise AudioError
+  fn source_stop(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn osc_get_type(Self, Int32, Int32) -> OscillatorType
+  fn osc_set_type(Self, Int32, Int32, OscillatorType) -> Unit
+  fn osc_set_periodic_wave(Self, Int32, Int32, PeriodicWave) -> Unit raise AudioError
+  fn node_set_buffer(Self, Int32, Int32, AudioBuffer?) -> Unit raise AudioError
+  fn node_get_buffer(Self, Int32, Int32) -> AudioBuffer?
+  fn buffer_source_get_loop(Self, Int32, Int32) -> Bool
+  fn buffer_source_set_loop(Self, Int32, Int32, Bool) -> Unit
+  fn buffer_source_get_loop_start(Self, Int32, Int32) -> Double
+  fn buffer_source_set_loop_start(Self, Int32, Int32, Double) -> Unit
+  fn buffer_source_get_loop_end(Self, Int32, Int32) -> Double
+  fn buffer_source_set_loop_end(Self, Int32, Int32, Double) -> Unit
+  fn biquad_get_type(Self, Int32, Int32) -> BiquadFilterType
+  fn biquad_set_type(Self, Int32, Int32, BiquadFilterType) -> Unit
+  fn filter_get_frequency_response(Self, Int32, Int32, ArrayView[Float], FixedArray[Float], FixedArray[Float]) -> Unit raise AudioError
+  fn wave_shaper_set_curve(Self, Int32, Int32, ArrayView[Float]?) -> Unit raise AudioError
+  fn wave_shaper_get_oversample(Self, Int32, Int32) -> OverSampleType
+  fn wave_shaper_set_oversample(Self, Int32, Int32, OverSampleType) -> Unit
+  fn convolver_get_normalize(Self, Int32, Int32) -> Bool
+  fn convolver_set_normalize(Self, Int32, Int32, Bool) -> Unit
+  fn panner_get_panning_model(Self, Int32, Int32) -> PanningModelType
+  fn panner_set_panning_model(Self, Int32, Int32, PanningModelType) -> Unit
+  fn panner_get_distance_model(Self, Int32, Int32) -> DistanceModelType
+  fn panner_set_distance_model(Self, Int32, Int32, DistanceModelType) -> Unit
+  fn panner_get_scalar(Self, Int32, Int32, String) -> Double
+  fn panner_set_scalar(Self, Int32, Int32, String, Double) -> Unit raise AudioError
+  fn compressor_reduction(Self, Int32, Int32) -> Double
+  fn analyser_get_fft_size(Self, Int32, Int32) -> Int32
+  fn analyser_set_fft_size(Self, Int32, Int32, Int32) -> Unit raise AudioError
+  fn analyser_get_min_decibels(Self, Int32, Int32) -> Double
+  fn analyser_set_min_decibels(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn analyser_get_max_decibels(Self, Int32, Int32) -> Double
+  fn analyser_set_max_decibels(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn analyser_get_smoothing(Self, Int32, Int32) -> Double
+  fn analyser_set_smoothing(Self, Int32, Int32, Double) -> Unit raise AudioError
+  fn analyser_get_float_time(Self, Int32, Int32, FixedArray[Float]) -> Unit
+  fn analyser_get_byte_time(Self, Int32, Int32, FixedArray[Byte]) -> Unit
+  fn analyser_get_float_freq(Self, Int32, Int32, FixedArray[Float]) -> Unit
+  fn analyser_get_byte_freq(Self, Int32, Int32, FixedArray[Byte]) -> Unit
+}
+
+pub(open) trait AudioNode {
+  fn node_id(Self) -> Int32
+}
+
+pub(open) trait AudioOutputDriver {
+  fn is_supported(Self) -> Bool
+  fn backend_name(Self) -> String
+  fn open_stream(Self, Double, Int32, Int32) -> &AudioOutputStreamHandle raise AudioError
+}
+
+pub(open) trait AudioOutputStreamHandle {
+  fn start(Self) -> Unit raise AudioError
+  fn suspend(Self) -> Unit raise AudioError
+  fn resume_(Self) -> Unit raise AudioError
+  fn close(Self) -> Unit
+  fn push_f32_bytes(Self, BytesView) -> Int32
+  fn available_write_frames(Self) -> Int32
+  fn current_time_seconds(Self) -> Double
+  fn output_latency_seconds(Self) -> Double
+}

@@ -1,0 +1,6 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/js/WebAudio" @JsAudio,
+}
+
+supported_targets = "js"

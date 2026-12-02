@@ -1,0 +1,42 @@
+# webaudio (`mbt-webaudio`)
+
+Unified W3C Web Audio 1.1 API, pure-MoonBit 128-frame DSP engine, PCM/WAV codecs, and multi-platform runtime for MoonBit (`opraying/webaudio`): zero-FFI `native+js` `WebAudio/` & `WebAudioPcm/`, native hardware `WebAudioNative/` (`AudioUnit` / PulseAudio / ALSA / WASAPI / AAudio), and browser `WebAudioBrowser/` (`js` over `opraying/js/WebAudio`).
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `WebAudio/` | Zero-FFI `native+js` W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, 16 standard nodes, `AudioParam`, `AudioBuffer`, `PeriodicWave`, `AudioListener`), `AudioBackend`, 128-frame DSP engine `AudioGraph`, `AudioOutputDriver`, `AudioSessionRegistry`, `AudioHost` |
+| `WebAudioPcm/` | Zero-FFI `native+js` RIFF/WAVE PCM codecs (`decode_wav`, `encode_wav_pcm16`, `encode_wav_f32`), `WavPlayer`, `AudioCuePort` |
+| `WebAudioNative/` | Lock-free SPSC hardware PCM stream (`pcm_native.c`), `NativeAudioDriver`, `NativeAudioBackend` (`native`) |
+| `WebAudioBrowser/` | `BrowserAudioBackend` and `BrowserAudioOutputDriver` over browser `window.AudioContext` / `OfflineAudioContext` (`js` over `opraying/js`) |
+| `examples/`, `tests/` | `examples/hello`; isolated multi-platform real-hardware & browser W3C conformance suites (`tests/{conformance,js_e2e_client,apple_e2e,linux_e2e,win32_e2e,android_e2e}`) |
+| `scripts/` | `webaudio-build.sh`, `ci.sh`, `check-tree.sh`, `check-fmt.sh`, `check-mbt-idioms.mjs`, `pack-sdk.sh`, `test-sdk-consumer.sh`, `test-platform-e2e.sh`, `api-snapshot.sh`, `new-app.sh` |
+| `BUILD.md`, `README.md` | Build, hardware backend, and multi-platform E2E cookbook |
+
+## Invariants
+
+- **Strict target isolation**: `WebAudio/` and `WebAudioPcm/` are zero-FFI `native+js`; `WebAudioNative/` is `native`; `WebAudioBrowser/` is `js`.
+- **Consumer neutrality & tree hygiene**: Zero consumer-specific names; zero tracked `.ts`/`.js`/`.mts`/`.cjs` outside `scripts/` (`check-tree.sh`).
+- **Single-process checking & loop bans**: `./scripts/webaudio-build.sh check` runs ONE `moon check --deny-warn` per target (`native`, `js`). Never loop `for p in ...; moon check`, never `rm -rf _build` first, and never run `ci.sh` per save.
+- **Perceus RC & real-time thread safety**: `NativeAudioStream` is a `moonbit_make_external_object` box (never `#external`); OS audio callbacks drain C-owned atomic SPSC ring buffers only and never touch MoonBit heap objects.
+- **No machine-local paths or credentials**: Resolve tools via `PATH`, `MOON_HOME`, `WEBAUDIO_TARGET`, and `API_BASELINE_DIR`.
+
+## Forced Recipes
+
+| # | Situation | Command (from repo root) | Forbidden substitutes |
+| --- | --- | --- | --- |
+| R1 | Regenerate / stamp one package | `./scripts/webaudio-build.sh generate <Pkg> --with-deps` then `check` | per-pkg loops; `ci.sh` |
+| R2 | Regenerate / stamp all packages | `./scripts/webaudio-build.sh generate` then `check` | manual `_build` deletes |
+| R3 | Whole-module 0-warning check (`native` + `js`) | `./scripts/webaudio-build.sh check` | `for p in ...; moon check` |
+| R4 | Package unit tests (debug and release) | `./scripts/webaudio-build.sh test` / `test --release` | skipping either target |
+| R5 | Tree, formatting, and packaging checks | `./scripts/check-tree.sh`, `./scripts/webaudio-build.sh fmt-check`, `./scripts/webaudio-build.sh publish-check` | skipping `--check` |
+| R6 | Full CI gate (**once** at end) | `./scripts/ci.sh` | running `ci.sh` per save |
+| R7 | Consumer SDK tarball & standalone smoke | `./scripts/webaudio-build.sh pack --check` and `./scripts/test-sdk-consumer.sh` | packing without `--check` |
+| R14 | Force generate hook | `./scripts/webaudio-build.sh generate --force` | `rm -rf _build` |
+| R15 | Targeted generate hook | `./scripts/webaudio-build.sh generate <Pkg>` | ad-hoc scripts |
+
+## Guardrails
+
+- **Write-if-changed**: Pure-MoonBit + C11 source tree; keep `moon info` and `moonfmt` idempotent so warm `moon check` stays incremental.
+- **Regression check**: After modifying build or packaging scripts, run `../../mbt-platforms/verify-script-ux.sh` and `../../mbt-platforms/bench-platforms.py --help`.

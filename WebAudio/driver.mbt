@@ -1,0 +1,1736 @@
+///|
+/// - **Overlay**: raii-async
+///
+/// Cross-OS PCM output driver traits (`AudioOutputDriver` /
+/// `AudioOutputStreamHandle`), headless `NullAudioOutputDriver` &
+/// `CaptureAudioOutputDriver`, and `SoftwareAudioBackend` implementing
+/// `AudioBackend` over `AudioGraph` + `&AudioOutputDriver`.
+
+///|
+/// Active hardware or software float32 interleaved PCM output stream.
+pub(open) trait AudioOutputStreamHandle {
+  /// Start hardware or software playback.
+  fn start(Self) -> Unit raise AudioError
+  /// Suspend playback without releasing the stream.
+  fn suspend(Self) -> Unit raise AudioError
+  /// Resume playback after suspension.
+  fn resume_(Self) -> Unit raise AudioError
+  /// Permanently close the output stream and release OS resources.
+  fn close(Self) -> Unit
+  /// Push interleaved little-endian float32 PCM bytes and return accepted frames.
+  fn push_f32_bytes(Self, pcm_le : BytesView) -> Int32
+  /// Return the number of sample frames that can currently be pushed without blocking.
+  fn available_write_frames(Self) -> Int32
+  /// Return hardware/stream playback clock time in seconds.
+  fn current_time_seconds(Self) -> Double
+  /// Return estimated output latency in seconds.
+  fn output_latency_seconds(Self) -> Double
+}
+
+///|
+/// Platform audio output stream factory injected into `SoftwareAudioBackend` or `AudioHost`.
+pub(open) trait AudioOutputDriver {
+  /// Return `true` if real output streams can be opened on this host.
+  fn is_supported(Self) -> Bool
+  /// Human-readable backend name (e.g. `"coreaudio"`, `"pulseaudio"`, `"wasapi"`, `"aaudio"`, `"capture"`, `"null"`).
+  fn backend_name(Self) -> String
+  /// Open a float32 interleaved PCM output stream.
+  fn open_stream(
+    Self,
+    sample_rate : Double,
+    channels : Int32,
+    frames_per_buffer : Int32,
+  ) -> &AudioOutputStreamHandle raise AudioError
+}
+
+///|
+/// Silent no-op `AudioOutputStreamHandle` for headless environments without hardware output.
+pub struct NullAudioOutputStream {
+  priv sample_rate : Double
+  priv channels : Int32
+  priv mut frames_written : Int32
+  priv mut closed : Bool
+}
+
+///|
+/// Create a `NullAudioOutputStream`.
+pub fn NullAudioOutputStream::new(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 2,
+) -> NullAudioOutputStream {
+  { sample_rate, channels, frames_written: 0, closed: false, }
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn start(_self) {
+  ()
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn suspend(
+  _self,
+) {
+  ()
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn resume_(
+  _self,
+) {
+  ()
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn close(self) {
+  self.closed = true
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn push_f32_bytes(
+  self,
+  pcm_le,
+) {
+  if self.closed || self.channels <= 0 {
+    return 0
+  }
+  let frame_bytes = self.channels * 4
+  if frame_bytes <= 0 {
+    return 0
+  }
+  let frames = pcm_le.length() / frame_bytes
+  self.frames_written += frames
+  frames
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn available_write_frames(
+  _self,
+) {
+  0
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn current_time_seconds(
+  self,
+) {
+  if self.sample_rate <= 0.0 {
+    0.0
+  } else {
+    self.frames_written.to_double() / self.sample_rate
+  }
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn output_latency_seconds(
+  _self,
+) {
+  0.0
+}
+
+///|
+/// Headless no-op `AudioOutputDriver` (`is_supported() == false`).
+pub struct NullAudioOutputDriver {}
+
+///|
+/// Create a `NullAudioOutputDriver`.
+pub fn NullAudioOutputDriver::new() -> NullAudioOutputDriver {
+  NullAudioOutputDriver::{ }
+}
+
+///|
+pub impl AudioOutputDriver for NullAudioOutputDriver with fn is_supported(_self) {
+  false
+}
+
+///|
+pub impl AudioOutputDriver for NullAudioOutputDriver with fn backend_name(_self) {
+  "null"
+}
+
+///|
+pub impl AudioOutputDriver for NullAudioOutputDriver with fn open_stream(
+  _self,
+  _sample_rate,
+  _channels,
+  _frames_per_buffer,
+) {
+  raise NotSupported("null audio output driver")
+}
+
+///|
+/// In-memory PCM capture stream that records every pushed float32 sample for deterministic testing.
+pub struct CaptureAudioOutputStream {
+  priv sample_rate : Double
+  priv channels : Int32
+  priv captured : Array[Float]
+  priv mut frames_written : Int32
+  priv mut running : Bool
+  priv mut closed : Bool
+}
+
+///|
+/// Create a `CaptureAudioOutputStream`.
+pub fn CaptureAudioOutputStream::new(
+  sample_rate~ : Double = 48000.0,
+  channels~ : Int32 = 2,
+) -> CaptureAudioOutputStream {
+  {
+    sample_rate,
+    channels,
+    captured: [],
+    frames_written: 0,
+    running: false,
+    closed: false,
+  }
+}
+
+///|
+/// Return a snapshot of all captured interleaved float32 samples.
+pub fn CaptureAudioOutputStream::captured_samples(
+  self : CaptureAudioOutputStream,
+) -> FixedArray[Float] {
+  FixedArray::makei(self.captured.length(), fn(i) { self.captured[i] })
+}
+
+///|
+/// Return total sample frames captured so far.
+pub fn CaptureAudioOutputStream::captured_frames(
+  self : CaptureAudioOutputStream,
+) -> Int32 {
+  self.frames_written
+}
+
+///|
+/// Whether the capture stream is currently running.
+pub fn CaptureAudioOutputStream::is_running(
+  self : CaptureAudioOutputStream,
+) -> Bool {
+  self.running
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn start(
+  self,
+) {
+  if self.closed {
+    raise InvalidState("CaptureAudioOutputStream is closed")
+  }
+  self.running = true
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn suspend(
+  self,
+) {
+  if self.closed {
+    raise InvalidState("CaptureAudioOutputStream is closed")
+  }
+  self.running = false
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn resume_(
+  self,
+) {
+  if self.closed {
+    raise InvalidState("CaptureAudioOutputStream is closed")
+  }
+  self.running = true
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn close(
+  self,
+) {
+  self.running = false
+  self.closed = true
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn push_f32_bytes(
+  self,
+  pcm_le,
+) {
+  if self.closed || self.channels <= 0 {
+    return 0
+  }
+  let frame_bytes = self.channels * 4
+  let frames = pcm_le.length() / frame_bytes
+  let samples = frames * self.channels
+  for i = 0; i < samples; i = i + 1 {
+    let off = i * 4
+    let bits = pcm_le[off].to_uint() |
+      (pcm_le[off + 1].to_uint() << 8) |
+      (pcm_le[off + 2].to_uint() << 16) |
+      (pcm_le[off + 3].to_uint() << 24)
+    self.captured.push(Float::reinterpret_from_uint(bits))
+  }
+  self.frames_written += frames
+  frames
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn available_write_frames(
+  self,
+) {
+  if self.closed {
+    0
+  } else {
+    4096
+  }
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn current_time_seconds(
+  self,
+) {
+  if self.sample_rate <= 0.0 {
+    0.0
+  } else {
+    self.frames_written.to_double() / self.sample_rate
+  }
+}
+
+///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn output_latency_seconds(
+  self,
+) {
+  if self.sample_rate <= 0.0 {
+    0.0
+  } else {
+    RENDER_QUANTUM_FRAMES.to_double() / self.sample_rate
+  }
+}
+
+///|
+/// Headless `AudioOutputDriver` that records all pushed live audio frames in memory.
+pub struct CaptureAudioOutputDriver {
+  priv streams : Array[CaptureAudioOutputStream]
+}
+
+///|
+/// Create a `CaptureAudioOutputDriver`.
+pub fn CaptureAudioOutputDriver::new() -> CaptureAudioOutputDriver {
+  { streams: [], }
+}
+
+///|
+/// Return the most recently opened `CaptureAudioOutputStream`, if any.
+pub fn CaptureAudioOutputDriver::last_stream(
+  self : CaptureAudioOutputDriver,
+) -> CaptureAudioOutputStream? {
+  if self.streams.is_empty() {
+    None
+  } else {
+    Some(self.streams[self.streams.length() - 1])
+  }
+}
+
+///|
+pub impl AudioOutputDriver for CaptureAudioOutputDriver with fn is_supported(
+  _self,
+) {
+  true
+}
+
+///|
+pub impl AudioOutputDriver for CaptureAudioOutputDriver with fn backend_name(
+  _self,
+) {
+  "capture"
+}
+
+///|
+pub impl AudioOutputDriver for CaptureAudioOutputDriver with fn open_stream(
+  self,
+  sample_rate,
+  channels,
+  _frames_per_buffer,
+) {
+  let s = CaptureAudioOutputStream::new(sample_rate~, channels~)
+  self.streams.push(s)
+  s
+}
+
+// ============================================================================
+// SoftwareAudioBackend (Pure-MoonBit AudioBackend over AudioGraph + Driver)
+// ============================================================================
+
+///|
+priv struct SoftwareCtxSlot {
+  graph : AudioGraph
+  offline_length : Int32
+  stream : &AudioOutputStreamHandle?
+  mut rendered : Bool
+}
+
+///|
+/// Pure-MoonBit W3C `AudioBackend` executing 128-frame DSP graphs (`AudioGraph`)
+/// and pumping live contexts into any `&AudioOutputDriver`.
+pub struct SoftwareAudioBackend {
+  priv driver : &AudioOutputDriver
+  priv contexts : Map[Int32, SoftwareCtxSlot]
+  priv mut next_id : Int32
+}
+
+///|
+/// Create a `SoftwareAudioBackend` backed by `driver`.
+pub fn SoftwareAudioBackend::new(
+  driver : &AudioOutputDriver,
+) -> SoftwareAudioBackend {
+  { driver, contexts: Map([]), next_id: 1, }
+}
+
+///|
+/// Create a headless `SoftwareAudioBackend` backed by `CaptureAudioOutputDriver`.
+pub fn SoftwareAudioBackend::headless() -> SoftwareAudioBackend {
+  SoftwareAudioBackend::new(CaptureAudioOutputDriver::new())
+}
+
+///|
+fn SoftwareAudioBackend::slot_of(
+  self : SoftwareAudioBackend,
+  ctx_id : Int32,
+) -> SoftwareCtxSlot? {
+  self.contexts.get(ctx_id)
+}
+
+///|
+fn encode_f32_le_bytes(arr : FixedArray[Float]) -> Bytes {
+  let count = arr.length()
+  if count == 0 {
+    return Bytes::make(0, b'\x00')
+  }
+  let raw = FixedArray::make(count * 4, b'\x00')
+  for i = 0; i < count; i = i + 1 {
+    let bits = arr[i].reinterpret_as_uint()
+    let base = i * 4
+    raw[base] = (bits & 0xFFU).to_byte()
+    raw[base + 1] = ((bits >> 8) & 0xFFU).to_byte()
+    raw[base + 2] = ((bits >> 16) & 0xFFU).to_byte()
+    raw[base + 3] = ((bits >> 24) & 0xFFU).to_byte()
+  }
+  Bytes::makei(raw.length(), fn(i) { raw[i] })
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn backend_name(self) {
+  let drv = self.driver.backend_name()
+  if drv == "null" || drv == "capture" {
+    "software-" + drv
+  } else {
+    drv
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_live_context(
+  self,
+  sample_rate,
+  channels,
+) {
+  let graph = AudioGraph::new(sample_rate~, channels~)
+  let stream : &AudioOutputStreamHandle? = if self.driver.is_supported() {
+    let opened : &AudioOutputStreamHandle? = try {
+      let s = self.driver.open_stream(sample_rate, channels, 256)
+      s.start()
+      Some(s)
+    } catch {
+      _ => None
+    }
+    opened
+  } else {
+    None
+  }
+  let id = self.next_id
+  self.next_id += 1
+  self.contexts.set(id, { graph, offline_length: 0, stream, rendered: false, })
+  id
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_offline_context(
+  self,
+  channels,
+  length,
+  sample_rate,
+) {
+  if length < 1 {
+    raise NotSupported("OfflineAudioContext length must be >= 1")
+  }
+  let graph = AudioGraph::new(sample_rate~, channels~)
+  let id = self.next_id
+  self.next_id += 1
+  self.contexts.set(id, {
+    graph,
+    offline_length: length,
+    stream: None,
+    rendered: false,
+  })
+  id
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn destroy_context(
+  self,
+  ctx_id,
+) {
+  match self.contexts.get(ctx_id) {
+    Some(slot) => {
+      if slot.stream is Some(s) {
+        s.close()
+      }
+      slot.graph.close()
+      self.contexts.remove(ctx_id)
+    }
+    None => ()
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_sample_rate(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => s.graph.sample_rate()
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_channels(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => s.graph.channels()
+    None => 0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_state(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => s.graph.state()
+    None => Closed
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_current_time(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      match s.stream {
+        Some(st) => {
+          let hw_t = st.current_time_seconds()
+          if hw_t > 0.0 {
+            hw_t
+          } else {
+            s.graph.current_time()
+          }
+        }
+        None => s.graph.current_time()
+      }
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_base_latency(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => RENDER_QUANTUM_FRAMES.to_double() / s.graph.sample_rate()
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_output_latency(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      match s.stream {
+        Some(st) => st.output_latency_seconds()
+        None => 0.0
+      }
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_destination_id(
+  _self,
+  _ctx_id,
+) {
+  0
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
+  self,
+  ctx_id,
+  max_quanta,
+) {
+  let slot = match self.slot_of(ctx_id) {
+    Some(s) => s
+    None => return 0
+  }
+  if slot.graph.state() != Running {
+    return 0
+  }
+  let mut total = 0
+  let ch = slot.graph.channels()
+  let tmp = FixedArray::make(
+    RENDER_QUANTUM_FRAMES * ch,
+    Float::from_double(0.0),
+  )
+  match slot.stream {
+    Some(st) => {
+      let mut q = 0
+      while q < max_quanta &&
+            st.available_write_frames() >= RENDER_QUANTUM_FRAMES {
+        ignore(slot.graph.render_quantum_interleaved_f32(tmp) catch { _ => 0 })
+        let bytes = encode_f32_le_bytes(tmp)
+        let wrote = st.push_f32_bytes(bytes[:])
+        if wrote <= 0 {
+          break
+        }
+        total += wrote
+        q += 1
+      }
+    }
+    None =>
+      for _q = 0; _q < max_quanta; _q = _q + 1 {
+        ignore(slot.graph.render_quantum_planar())
+        total += RENDER_QUANTUM_FRAMES
+      }
+  }
+  total
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_set_state_cb(
+  self,
+  ctx_id,
+  target,
+  on_ok,
+  on_err,
+) {
+  let slot = match self.slot_of(ctx_id) {
+    Some(s) => s
+    None => {
+      on_err(InvalidState("unknown AudioContext id \{ctx_id}"))
+      return
+    }
+  }
+  try {
+    match target {
+      Running => {
+        slot.graph.resume_ctx()
+        if slot.stream is Some(st) {
+          st.resume_()
+        }
+      }
+      Suspended => {
+        slot.graph.suspend_ctx()
+        if slot.stream is Some(st) {
+          st.suspend()
+        }
+      }
+      Closed => {
+        if slot.graph.state() == Closed {
+          raise InvalidState("AudioContext is already closed")
+        }
+        if slot.stream is Some(st) {
+          st.close()
+        }
+        slot.graph.close()
+      }
+    }
+    on_ok()
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_start_rendering_cb(
+  self,
+  ctx_id,
+  on_ok,
+  on_err,
+) {
+  let slot = match self.slot_of(ctx_id) {
+    Some(s) => s
+    None => {
+      on_err(InvalidState("unknown OfflineAudioContext id \{ctx_id}"))
+      return
+    }
+  }
+  if slot.offline_length < 1 {
+    on_err(InvalidState("start_rendering requires an OfflineAudioContext"))
+    return
+  }
+  if slot.rendered {
+    on_err(
+      InvalidState(
+        "OfflineAudioContext::start_rendering may only be called once",
+      ),
+    )
+    return
+  }
+  slot.rendered = true
+  try {
+    let buf = slot.graph.render_offline_buffer(slot.offline_length)
+    slot.graph.close()
+    on_ok(buf)
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn context_decode_audio_data_cb(
+  self,
+  ctx_id,
+  data,
+  on_ok,
+  on_err,
+) {
+  let target_sr = match self.slot_of(ctx_id) {
+    Some(s) => s.graph.sample_rate()
+    None => 48000.0
+  }
+  try {
+    let decoded = decode_wav_bytes(data)
+    let resampled = decoded.resample(target_sr)
+    on_ok(resampled)
+  } catch {
+    e => on_err(e)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_gain(self, ctx_id) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_gain(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_constant_source(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_constant_source(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_oscillator(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_oscillator(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_buffer_source(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_buffer_source(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_biquad_filter(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_biquad_filter(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_iir_filter(
+  self,
+  ctx_id,
+  ff,
+  fb,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_iir_filter(s.graph, 0, ff, fb)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_delay(
+  self,
+  ctx_id,
+  max_delay_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_delay(s.graph, 0, max_delay_time)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_wave_shaper(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_wave_shaper(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_convolver(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_convolver(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_stereo_panner(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_stereo_panner(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_panner(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_panner(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_dynamics_compressor(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_dynamics_compressor(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_analyser(
+  self,
+  ctx_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_analyser(s.graph, 0)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_channel_splitter(
+  self,
+  ctx_id,
+  n,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_channel_splitter(s.graph, 0, n)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn create_channel_merger(
+  self,
+  ctx_id,
+  n,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::create_channel_merger(s.graph, 0, n)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn connect_node(
+  self,
+  ctx_id,
+  src_id,
+  dst_id,
+  output,
+  input,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::connect_node(s.graph, 0, src_id, dst_id, output, input)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn connect_param(
+  self,
+  ctx_id,
+  src_id,
+  param_id,
+  output,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::connect_param(s.graph, 0, src_id, param_id, output)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn disconnect_all(
+  self,
+  ctx_id,
+  src_id,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::disconnect_all(s.graph, 0, src_id)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn disconnect_output(
+  self,
+  ctx_id,
+  src_id,
+  output,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::disconnect_output(s.graph, 0, src_id, output)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn disconnect_node(
+  self,
+  ctx_id,
+  src_id,
+  dst_id,
+  output,
+  input,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::disconnect_node(s.graph, 0, src_id, dst_id, output, input)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn disconnect_param(
+  self,
+  ctx_id,
+  src_id,
+  param_id,
+  output,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::disconnect_param(s.graph, 0, src_id, param_id, output)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_channel_count(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_channel_count(s.graph, 0, node_id)
+    None => 0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_count(
+  self,
+  ctx_id,
+  node_id,
+  count,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_set_channel_count(s.graph, 0, node_id, count)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_count_mode(
+  self,
+  ctx_id,
+  node_id,
+  mode,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::node_set_channel_count_mode(s.graph, 0, node_id, mode)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_interpretation(
+  self,
+  ctx_id,
+  node_id,
+  interp,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::node_set_channel_interpretation(s.graph, 0, node_id, interp)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_param_id(
+  self,
+  ctx_id,
+  node_id,
+  name,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_param_id(s.graph, 0, node_id, name)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn listener_param_id(
+  self,
+  ctx_id,
+  name,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::listener_param_id(s.graph, 0, name)
+    None => -1
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_get_value(
+  self,
+  ctx_id,
+  param_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::param_get_value(s.graph, 0, param_id)
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_set_value(
+  self,
+  ctx_id,
+  param_id,
+  value,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::param_set_value(s.graph, 0, param_id, value)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_get_automation_rate(
+  self,
+  ctx_id,
+  param_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::param_get_automation_rate(s.graph, 0, param_id)
+    None => ARate
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_set_automation_rate(
+  self,
+  ctx_id,
+  param_id,
+  rate,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::param_set_automation_rate(s.graph, 0, param_id, rate)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_set_value_at_time(
+  self,
+  ctx_id,
+  param_id,
+  value,
+  start_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_set_value_at_time(
+        s.graph,
+        0,
+        param_id,
+        value,
+        start_time,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_linear_ramp(
+  self,
+  ctx_id,
+  param_id,
+  value,
+  end_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_linear_ramp(s.graph, 0, param_id, value, end_time)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_exponential_ramp(
+  self,
+  ctx_id,
+  param_id,
+  value,
+  end_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_exponential_ramp(
+        s.graph,
+        0,
+        param_id,
+        value,
+        end_time,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_set_target(
+  self,
+  ctx_id,
+  param_id,
+  target,
+  start_time,
+  time_constant,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_set_target(
+        s.graph,
+        0,
+        param_id,
+        target,
+        start_time,
+        time_constant,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_set_value_curve(
+  self,
+  ctx_id,
+  param_id,
+  values,
+  start_time,
+  duration,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_set_value_curve(
+        s.graph,
+        0,
+        param_id,
+        values,
+        start_time,
+        duration,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_cancel_scheduled(
+  self,
+  ctx_id,
+  param_id,
+  cancel_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_cancel_scheduled(s.graph, 0, param_id, cancel_time)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn param_cancel_and_hold(
+  self,
+  ctx_id,
+  param_id,
+  cancel_time,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::param_cancel_and_hold(s.graph, 0, param_id, cancel_time)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn source_start(
+  self,
+  ctx_id,
+  node_id,
+  when,
+  offset,
+  has_duration,
+  duration,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::source_start(
+        s.graph,
+        0,
+        node_id,
+        when,
+        offset,
+        has_duration,
+        duration,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn source_stop(
+  self,
+  ctx_id,
+  node_id,
+  when,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::source_stop(s.graph, 0, node_id, when)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn osc_get_type(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::osc_get_type(s.graph, 0, node_id)
+    None => Sine
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn osc_set_type(
+  self,
+  ctx_id,
+  node_id,
+  osc_type,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::osc_set_type(s.graph, 0, node_id, osc_type)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn osc_set_periodic_wave(
+  self,
+  ctx_id,
+  node_id,
+  wave,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::osc_set_periodic_wave(s.graph, 0, node_id, wave)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_set_buffer(
+  self,
+  ctx_id,
+  node_id,
+  buffer,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_set_buffer(s.graph, 0, node_id, buffer)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_get_buffer(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_get_buffer(s.graph, 0, node_id)
+    None => None
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_get_loop(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::buffer_source_get_loop(s.graph, 0, node_id)
+    None => false
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_set_loop(
+  self,
+  ctx_id,
+  node_id,
+  enabled,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::buffer_source_set_loop(s.graph, 0, node_id, enabled)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_get_loop_start(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::buffer_source_get_loop_start(s.graph, 0, node_id)
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_set_loop_start(
+  self,
+  ctx_id,
+  node_id,
+  sec,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::buffer_source_set_loop_start(s.graph, 0, node_id, sec)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_get_loop_end(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::buffer_source_get_loop_end(s.graph, 0, node_id)
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn buffer_source_set_loop_end(
+  self,
+  ctx_id,
+  node_id,
+  sec,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::buffer_source_set_loop_end(s.graph, 0, node_id, sec)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn biquad_get_type(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::biquad_get_type(s.graph, 0, node_id)
+    None => Lowpass
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn biquad_set_type(
+  self,
+  ctx_id,
+  node_id,
+  ty,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::biquad_set_type(s.graph, 0, node_id, ty)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn filter_get_frequency_response(
+  self,
+  ctx_id,
+  node_id,
+  freq_hz,
+  mag_out,
+  phase_out,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::filter_get_frequency_response(
+        s.graph,
+        0,
+        node_id,
+        freq_hz,
+        mag_out,
+        phase_out,
+      )
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn wave_shaper_set_curve(
+  self,
+  ctx_id,
+  node_id,
+  curve,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::wave_shaper_set_curve(s.graph, 0, node_id, curve)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn wave_shaper_get_oversample(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::wave_shaper_get_oversample(s.graph, 0, node_id)
+    None => None_
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn wave_shaper_set_oversample(
+  self,
+  ctx_id,
+  node_id,
+  mode,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::wave_shaper_set_oversample(s.graph, 0, node_id, mode)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn convolver_get_normalize(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::convolver_get_normalize(s.graph, 0, node_id)
+    None => true
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn convolver_set_normalize(
+  self,
+  ctx_id,
+  node_id,
+  normalize,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::convolver_set_normalize(s.graph, 0, node_id, normalize)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_get_panning_model(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::panner_get_panning_model(s.graph, 0, node_id)
+    None => Equalpower
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_set_panning_model(
+  self,
+  ctx_id,
+  node_id,
+  model,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::panner_set_panning_model(s.graph, 0, node_id, model)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_get_distance_model(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::panner_get_distance_model(s.graph, 0, node_id)
+    None => Inverse
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_set_distance_model(
+  self,
+  ctx_id,
+  node_id,
+  model,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::panner_set_distance_model(s.graph, 0, node_id, model)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_get_scalar(
+  self,
+  ctx_id,
+  node_id,
+  prop,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::panner_get_scalar(s.graph, 0, node_id, prop)
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn panner_set_scalar(
+  self,
+  ctx_id,
+  node_id,
+  prop,
+  value,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::panner_set_scalar(s.graph, 0, node_id, prop, value)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn compressor_reduction(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::compressor_reduction(s.graph, 0, node_id)
+    None => 0.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_fft_size(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_get_fft_size(s.graph, 0, node_id)
+    None => 2048
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_set_fft_size(
+  self,
+  ctx_id,
+  node_id,
+  size,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_set_fft_size(s.graph, 0, node_id, size)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_min_decibels(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_get_min_decibels(s.graph, 0, node_id)
+    None => -100.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_set_min_decibels(
+  self,
+  ctx_id,
+  node_id,
+  value,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::analyser_set_min_decibels(s.graph, 0, node_id, value)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_max_decibels(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_get_max_decibels(s.graph, 0, node_id)
+    None => -30.0
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_set_max_decibels(
+  self,
+  ctx_id,
+  node_id,
+  value,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::analyser_set_max_decibels(s.graph, 0, node_id, value)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_smoothing(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_get_smoothing(s.graph, 0, node_id)
+    None => 0.8
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_set_smoothing(
+  self,
+  ctx_id,
+  node_id,
+  value,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::analyser_set_smoothing(s.graph, 0, node_id, value)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_float_time(
+  self,
+  ctx_id,
+  node_id,
+  out,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::analyser_get_float_time(s.graph, 0, node_id, out)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_byte_time(
+  self,
+  ctx_id,
+  node_id,
+  out,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::analyser_get_byte_time(s.graph, 0, node_id, out)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_float_freq(
+  self,
+  ctx_id,
+  node_id,
+  out,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::analyser_get_float_freq(s.graph, 0, node_id, out)
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn analyser_get_byte_freq(
+  self,
+  ctx_id,
+  node_id,
+  out,
+) {
+  if self.slot_of(ctx_id) is Some(s) {
+    AudioBackend::analyser_get_byte_freq(s.graph, 0, node_id, out)
+  }
+}

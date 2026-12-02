@@ -1,0 +1,10 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/webaudio/WebAudioPcm",
+}
+
+supported_targets = "native+js"
+
+options(
+  "is-main": true,
+)

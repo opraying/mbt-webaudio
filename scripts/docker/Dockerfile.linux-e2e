@@ -1,0 +1,11 @@
+# Linux real-audio E2E test image:
+# Ubuntu 24.04 + real PulseAudio daemon (module-null-sink) + libpulse0 + ALSA + MoonBit.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential pkg-config python3 nodejs curl ca-certificates git xz-utils unzip \
+      pulseaudio pulseaudio-utils libpulse0 libasound2t64 dbus-x11 \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+ENV PATH="/root/.moon/bin:${PATH}"
+WORKDIR /work

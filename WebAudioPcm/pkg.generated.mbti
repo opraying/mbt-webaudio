@@ -1,0 +1,144 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioPcm"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const AUDIO_EVENT_POLL_LIMIT : Int32 = 256
+
+pub const AUDIO_MAX_CHANNELS : Int32 = 2
+
+pub const AUDIO_MAX_STREAMS : Int32 = 4
+
+pub const AUDIO_RING_FRAMES : Int32 = 16384
+
+pub const WRITE_CHUNK_FRAMES : Int32 = 4096
+
+pub fn audio_frames_for_tick(Int32, Int32) -> Int32
+
+pub fn audio_rate_ok(Int32) -> Bool
+
+pub fn audio_rates() -> FixedArray[Int32]
+
+pub fn decode_wav(BytesView) -> WavPcm raise PcmError
+
+pub fn[T : AudioOps] drain_audio_events(T, (String) -> Unit) -> Unit
+
+pub fn encode_wav_f32(ArrayView[Float], sample_rate~ : Int32, channels~ : Int32) -> Bytes raise PcmError
+
+pub fn encode_wav_pcm16(ArrayView[Float], sample_rate~ : Int32, channels~ : Int32) -> Bytes raise PcmError
+
+// Errors
+pub(all) suberror PcmError {
+  InvalidWav(String)
+  RangeError(String)
+  NotSupported(String)
+}
+pub fn PcmError::output(Self, &Logger) -> Unit
+pub fn PcmError::to_string(Self) -> String
+pub impl Show for PcmError
+
+// Types and methods
+pub struct AudioCuePort {
+  // private fields
+}
+pub fn AudioCuePort::has_cue(Self, String) -> Bool
+pub fn AudioCuePort::new() -> Self
+pub fn AudioCuePort::play_cue(Self, String, volume? : Double) -> Bool
+pub fn AudioCuePort::register_wav(Self, String, BytesView) -> Unit raise PcmError
+pub fn AudioCuePort::stop_cue(Self, String) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AudioEvent {
+  Credit(Int32)
+  Underrun
+  Ended
+  Transport(Bool)
+}
+pub fn AudioEvent::equal(Self, Self) -> Bool
+pub fn AudioEvent::not_equal(Self, Self) -> Bool
+pub fn AudioEvent::output(Self, &Logger) -> Unit
+pub fn AudioEvent::to_repr(Self) -> @debug.Repr
+pub fn AudioEvent::to_string(Self) -> String
+pub impl Show for AudioEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AudioTransport {
+  Play
+  Pause
+}
+pub fn AudioTransport::equal(Self, Self) -> Bool
+pub fn AudioTransport::not_equal(Self, Self) -> Bool
+pub fn AudioTransport::output(Self, &Logger) -> Unit
+pub fn AudioTransport::to_repr(Self) -> @debug.Repr
+pub fn AudioTransport::to_string(Self) -> String
+pub impl Show for AudioTransport
+
+pub(all) struct WavPcm {
+  sample_rate : Int32
+  channels : Int32
+  frames : Int32
+  data : FixedArray[Int32]
+}
+pub fn WavPcm::to_f32_interleaved(Self) -> FixedArray[Float]
+
+pub(all) struct WavPlayer {
+  mut pcm : WavPcm?
+  mut handle : Int32
+  mut cursor : Int32
+  mut free : Int32
+  mut is_playing : Bool
+  mut pending_play : Bool
+  mut ended : Bool
+  mut volume : Double
+  mut underruns : Int32
+  mut transport : AudioTransport?
+  mut loading : String?
+}
+pub fn WavPlayer::apply_event(Self, AudioEvent) -> Unit
+pub fn[T : AudioOps] WavPlayer::dispose(Self, T?) -> Unit
+pub fn WavPlayer::duration_frames(Self) -> Int32
+pub fn WavPlayer::handle(Self) -> Int32
+pub fn[T : AudioOps] WavPlayer::load_pcm(Self, T?, WavPcm) -> Bool
+pub fn WavPlayer::new() -> Self
+pub fn[T : AudioOps] WavPlayer::pause(Self, T?) -> Unit
+pub fn[T : AudioOps] WavPlayer::play(Self, T?) -> Unit
+pub fn WavPlayer::playing(Self) -> Bool
+pub fn WavPlayer::position_frames(Self) -> Int32
+pub fn[T : AudioOps] WavPlayer::pump(Self, T?) -> Unit
+pub fn WavPlayer::set_loading(Self, String?) -> Unit
+pub fn[T : AudioOps] WavPlayer::set_now_playing(Self, T?, String, String) -> Unit
+pub fn[T : AudioOps] WavPlayer::set_volume(Self, T?, Double) -> Unit
+pub fn WavPlayer::stats(Self) -> WavPlayerStats
+pub fn[T : AudioOps] WavPlayer::stop(Self, T?) -> Unit
+pub fn WavPlayer::take_transport(Self) -> AudioTransport?
+pub fn[T : AudioOps] WavPlayer::toggle(Self, T?) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WavPlayerStats {
+  underruns : Int32
+}
+pub fn WavPlayerStats::equal(Self, Self) -> Bool
+pub fn WavPlayerStats::not_equal(Self, Self) -> Bool
+pub fn WavPlayerStats::output(Self, &Logger) -> Unit
+pub fn WavPlayerStats::to_repr(Self) -> @debug.Repr
+pub fn WavPlayerStats::to_string(Self) -> String
+pub impl Show for WavPlayerStats
+
+// Type aliases
+
+// Traits
+pub(open) trait AudioOps {
+  fn create_stream(Self, Int32, Int32) -> Int32
+  fn destroy_stream(Self, Int32) -> Unit
+  fn write_pcm(Self, Int32, ArrayView[Int32]) -> Int32
+  fn play(Self, Int32) -> Unit
+  fn pause(Self, Int32) -> Unit
+  fn stop(Self, Int32) -> Unit
+  fn set_volume(Self, Int32, Double) -> Unit
+  fn end_stream(Self, Int32) -> Unit
+  fn poll(Self) -> String
+  fn set_now_playing(Self, String, String) -> Unit
+}

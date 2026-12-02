@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioBrowser"
+
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+// Values
+pub fn is_available() -> Bool
+
+pub fn new_audio_context(sample_rate? : Double, channels? : Int32) -> @WebAudio.AudioContext raise @WebAudio.AudioError
+
+pub fn new_offline_audio_context(number_of_channels~ : Int32, length~ : Int32, sample_rate~ : Double) -> @WebAudio.OfflineAudioContext raise @WebAudio.AudioError
+
+// Errors
+
+// Types and methods
+pub struct BrowserAudioBackend {
+  // private fields
+}
+pub fn BrowserAudioBackend::new() -> Self
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend
+
+pub struct BrowserAudioOutputDriver {
+}
+pub fn BrowserAudioOutputDriver::new() -> Self
+pub impl @WebAudio.AudioOutputDriver for BrowserAudioOutputDriver
+
+pub struct BrowserAudioOutputStream {
+  // private fields
+}
+pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,357 @@
+///|
+/// - **Overlay**: c-procedural
+///
+/// Pure-MoonBit DSP state and render kernels for Gain, ConstantSource,
+/// Oscillator (PolyBLEP + PeriodicWave), and AudioBufferSource nodes.
+
+///|
+priv struct GainState {
+  gain_param : Int32
+  gain_buf : FixedArray[Double]
+}
+
+///|
+fn AudioGraph::process_gain(
+  self : AudioGraph,
+  node : NodeRecord,
+  st : GainState,
+  mixed : Array[FixedArray[Double]],
+) -> Unit {
+  self.eval_param_block(st.gain_param, st.gain_buf)
+  let ch = mixed.length()
+  if node.out_buf.length() != ch {
+    node.out_buf = alloc_planar(ch)
+  }
+  let g = st.gain_buf
+  for c = 0; c < ch; c = c + 1 {
+    let s = mixed[c]
+    let d = node.out_buf[c]
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      d[i] = s[i] * g[i]
+    }
+  }
+}
+
+///|
+priv struct ConstantSourceState {
+  offset_param : Int32
+  offset_buf : FixedArray[Double]
+  mut started : Bool
+  mut start_frame : Int64
+  mut has_stop : Bool
+  mut stop_frame : Int64
+}
+
+///|
+fn AudioGraph::process_constant_source(
+  self : AudioGraph,
+  node : NodeRecord,
+  st : ConstantSourceState,
+) -> Unit {
+  if node.out_buf.length() != 1 {
+    node.out_buf = alloc_planar(1)
+  }
+  let out = node.out_buf[0]
+  if !st.started {
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      out[i] = 0.0
+    }
+    return
+  }
+  self.eval_param_block(st.offset_param, st.offset_buf)
+  let base_frame = self.current_frame
+  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    let f = base_frame + i.to_int64()
+    if f < st.start_frame || (st.has_stop && f >= st.stop_frame) {
+      out[i] = 0.0
+    } else {
+      out[i] = st.offset_buf[i]
+    }
+  }
+}
+
+///|
+priv struct OscState {
+  mut osc_type : OscillatorType
+  freq_param : Int32
+  detune_param : Int32
+  freq_buf : FixedArray[Double]
+  detune_buf : FixedArray[Double]
+  mut phase : Double
+  mut started : Bool
+  mut start_frame : Int64
+  mut has_stop : Bool
+  mut stop_frame : Int64
+  mut pw_real : FixedArray[Double]
+  mut pw_imag : FixedArray[Double]
+  mut pw_scale : Double
+}
+
+///|
+fn polyblep(t : Double, dt : Double) -> Double {
+  if dt <= 0.0 {
+    return 0.0
+  }
+  if t < dt {
+    let x = t / dt
+    x + x - x * x - 1.0
+  } else if t > 1.0 - dt {
+    let x = (t - 1.0) / dt
+    x * x + x + x + 1.0
+  } else {
+    0.0
+  }
+}
+
+///|
+fn eval_periodic_wave_sample(
+  phase : Double,
+  real : FixedArray[Double],
+  imag : FixedArray[Double],
+  scale : Double,
+) -> Double {
+  let n = real.length()
+  if n < 2 {
+    return @math.sin(2.0 * @math.PI * phase)
+  }
+  let base = 2.0 * @math.PI * phase
+  let mut sum = 0.0
+  for k = 1; k < n; k = k + 1 {
+    let r = real[k]
+    let im = imag[k]
+    if r != 0.0 || im != 0.0 {
+      let ang = base * k.to_double()
+      sum += r * @math.cos(ang) + im * @math.sin(ang)
+    }
+  }
+  sum * scale
+}
+
+///|
+fn compute_periodic_wave_scale(
+  real : FixedArray[Double],
+  imag : FixedArray[Double],
+  disable_normalization : Bool,
+) -> Double {
+  if disable_normalization {
+    return 1.0
+  }
+  let mut max_abs = 0.0
+  let steps = 512
+  for i = 0; i < steps; i = i + 1 {
+    let v = eval_periodic_wave_sample(
+      i.to_double() / steps.to_double(),
+      real,
+      imag,
+      1.0,
+    ).abs()
+    if v > max_abs {
+      max_abs = v
+    }
+  }
+  if max_abs > 1.0e-12 {
+    1.0 / max_abs
+  } else {
+    1.0
+  }
+}
+
+///|
+fn AudioGraph::process_osc(
+  self : AudioGraph,
+  node : NodeRecord,
+  st : OscState,
+) -> Unit {
+  if node.out_buf.length() != 1 {
+    node.out_buf = alloc_planar(1)
+  }
+  let out = node.out_buf[0]
+  if !st.started {
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      out[i] = 0.0
+    }
+    return
+  }
+  self.eval_param_block(st.freq_param, st.freq_buf)
+  self.eval_param_block(st.detune_param, st.detune_buf)
+  let sr = self.sample_rate
+  let base_frame = self.current_frame
+  let two_pi = 2.0 * @math.PI
+  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    let f = base_frame + i.to_int64()
+    if f < st.start_frame || (st.has_stop && f >= st.stop_frame) {
+      out[i] = 0.0
+      continue
+    }
+    let detune = st.detune_buf[i]
+    let freq = if detune == 0.0 {
+      st.freq_buf[i]
+    } else {
+      st.freq_buf[i] * @math.pow(2.0, detune / 1200.0)
+    }
+    let dt = freq / sr
+    let abs_dt = dt.abs()
+    let p = st.phase
+    let s = match st.osc_type {
+      Sine => @math.sin(two_pi * p)
+      Square => {
+        let raw = if p < 0.5 { 1.0 } else { -1.0 }
+        let p2 = if p + 0.5 >= 1.0 { p - 0.5 } else { p + 0.5 }
+        raw + polyblep(p, abs_dt) - polyblep(p2, abs_dt)
+      }
+      Sawtooth => {
+        let raw = 2.0 * p - 1.0
+        raw - polyblep(p, abs_dt)
+      }
+      Triangle =>
+        if p < 0.25 {
+          4.0 * p
+        } else if p < 0.75 {
+          2.0 - 4.0 * p
+        } else {
+          4.0 * p - 4.0
+        }
+      Custom =>
+        eval_periodic_wave_sample(p, st.pw_real, st.pw_imag, st.pw_scale)
+    }
+    out[i] = s
+    let mut next_p = p + dt
+    next_p -= next_p.floor()
+    if next_p < 0.0 {
+      next_p += 1.0
+    }
+    st.phase = next_p
+  }
+}
+
+///|
+priv struct BufferSourceState {
+  mut buffer : AudioBuffer?
+  playback_rate_param : Int32
+  detune_param : Int32
+  rate_buf : FixedArray[Double]
+  detune_buf : FixedArray[Double]
+  mut loop_enabled : Bool
+  mut loop_start_s : Double
+  mut loop_end_s : Double
+  mut started : Bool
+  mut start_frame : Int64
+  mut has_stop : Bool
+  mut stop_frame : Int64
+  mut has_duration : Bool
+  mut duration_s : Double
+  mut elapsed_s : Double
+  mut read_pos : Double
+  mut offset_initialized : Bool
+  mut start_offset_s : Double
+  mut ended : Bool
+}
+
+///|
+fn AudioGraph::process_buffer_source(
+  self : AudioGraph,
+  node : NodeRecord,
+  st : BufferSourceState,
+) -> Unit {
+  let buf = match st.buffer {
+    Some(b) => b
+    None => {
+      if node.out_buf.length() != 1 {
+        node.out_buf = alloc_planar(1)
+      }
+      clear_planar(node.out_buf)
+      return
+    }
+  }
+  let ch = buf.number_of_channels()
+  if node.out_buf.length() != ch {
+    node.out_buf = alloc_planar(ch)
+  }
+  if !st.started || st.ended {
+    clear_planar(node.out_buf)
+    return
+  }
+  self.eval_param_block(st.playback_rate_param, st.rate_buf)
+  self.eval_param_block(st.detune_param, st.detune_buf)
+  let buf_sr = buf.sample_rate()
+  let buf_len = buf.length()
+  let ctx_sr = self.sample_rate
+  let rate_ratio = buf_sr / ctx_sr
+  let base_frame = self.current_frame
+
+  let mut loop_s = st.loop_start_s * buf_sr
+  let mut loop_e = if st.loop_end_s > 0.0 {
+    st.loop_end_s * buf_sr
+  } else {
+    buf_len.to_double()
+  }
+  if loop_s < 0.0 {
+    loop_s = 0.0
+  }
+  if loop_e > buf_len.to_double() {
+    loop_e = buf_len.to_double()
+  }
+  let valid_loop = st.loop_enabled && loop_e > loop_s
+  let loop_len = if valid_loop { loop_e - loop_s } else { 0.0 }
+
+  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    let f = base_frame + i.to_int64()
+    if f < st.start_frame || (st.has_stop && f >= st.stop_frame) || st.ended {
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = 0.0
+      }
+      continue
+    }
+    if !st.offset_initialized {
+      st.read_pos = st.start_offset_s * buf_sr
+      st.offset_initialized = true
+    }
+    if st.has_duration && st.elapsed_s >= st.duration_s {
+      st.ended = true
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = 0.0
+      }
+      continue
+    }
+    if valid_loop {
+      while st.read_pos >= loop_e {
+        st.read_pos -= loop_len
+      }
+      while st.read_pos < loop_s && st.start_offset_s * buf_sr >= loop_s {
+        st.read_pos += loop_len
+      }
+    } else if st.read_pos < 0.0 || st.read_pos >= buf_len.to_double() {
+      st.ended = true
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = 0.0
+      }
+      continue
+    }
+
+    let pos = st.read_pos
+    let idx0 = pos.floor().to_int()
+    let frac = pos - idx0.to_double()
+    let idx1 = if idx0 + 1 < buf_len {
+      idx0 + 1
+    } else if valid_loop {
+      loop_s.floor().to_int()
+    } else {
+      buf_len - 1
+    }
+    for c = 0; c < ch; c = c + 1 {
+      let plane = buf.channels[c]
+      let s0 = plane[idx0].to_double()
+      let s1 = plane[idx1].to_double()
+      node.out_buf[c][i] = s0 + (s1 - s0) * frac
+    }
+
+    let detune = st.detune_buf[i]
+    let pr = if detune == 0.0 {
+      st.rate_buf[i]
+    } else {
+      st.rate_buf[i] * @math.pow(2.0, detune / 1200.0)
+    }
+    st.read_pos += pr * rate_ratio
+    st.elapsed_s += pr.abs() / ctx_sr
+  }
+}

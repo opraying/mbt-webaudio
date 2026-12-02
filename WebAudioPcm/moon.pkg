@@ -1,0 +1,7 @@
+// Pure-MoonBit RIFF/WAVE PCM codecs, sample-rate formulas, credit-driven
+// streaming WavPlayer, and AudioCuePort (`native+js`, zero FFI).
+import {
+  "moonbitlang/core/debug",
+}
+
+supported_targets = "native+js"
