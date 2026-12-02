@@ -20,14 +20,14 @@ pub fn Win32AudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
 pub fn Win32AudioBackend::driver(Self) -> Win32AudioDriver
 pub fn Win32AudioBackend::hardware_backend_name(Self) -> String
 pub fn Win32AudioBackend::last_stream(Self) -> Win32AudioStream?
-pub fn Win32AudioBackend::new(mock? : Bool) -> Self
+pub fn Win32AudioBackend::new(mock? : Bool, allow_mock_fallback? : Bool) -> Self
 pub fn Win32AudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
 
 pub struct Win32AudioDriver {
   // private fields
 }
 pub fn Win32AudioDriver::last_stream(Self) -> Win32AudioStream?
-pub fn Win32AudioDriver::new(mock? : Bool) -> Self
+pub fn Win32AudioDriver::new(mock? : Bool, allow_mock_fallback? : Bool) -> Self
 pub impl @WebAudio.AudioOutputDriver for Win32AudioDriver
 
 pub struct Win32AudioStream {
@@ -46,6 +46,7 @@ pub fn Win32AudioStream::open(sample_rate? : Double, channels? : Int32, buffer_m
 pub fn Win32AudioStream::open_mock(sample_rate? : Double, channels? : Int32, ring_frames? : Int32) -> Self raise @WebAudio.AudioError
 pub fn Win32AudioStream::output_latency_seconds(Self) -> Double
 pub fn Win32AudioStream::push_f32_array(Self, ArrayView[Float]) -> Int32 raise @WebAudio.AudioError
+pub fn Win32AudioStream::push_f32_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32
 pub fn Win32AudioStream::resume_(Self) -> Unit raise @WebAudio.AudioError
 pub fn Win32AudioStream::sample_rate(Self) -> Double
 pub fn Win32AudioStream::start(Self) -> Unit raise @WebAudio.AudioError

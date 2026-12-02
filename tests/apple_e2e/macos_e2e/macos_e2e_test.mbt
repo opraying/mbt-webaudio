@@ -5,7 +5,7 @@
 /// (14/14 W3C conformance + live AudioContext + differential parity vs SoftwareAudioBackend).
 
 ///|
-test "macOS WKWebView runs compiled --target js BrowserAudioBackend 14/14 W3C conformance and parity" {
+test "macOS WKWebView runs compiled --target js BrowserAudioBackend 15/15 W3C conformance and parity" {
   let bundle_path = match @env.get_env_var("MBT_WEBAUDIO_JS_BUNDLE") {
     Some(p) if p.length() > 0 => p
     _ =>
@@ -70,7 +70,7 @@ test "macOS WKWebView runs compiled --target js BrowserAudioBackend 14/14 W3C co
         assert_eq(map.get("overall_ok"), Some(Json::boolean(true)))
         assert_eq(map.get("parity_ok"), Some(Json::boolean(true)))
         assert_eq(map.get("backend"), Some(Json::string("webaudio-browser")))
-        assert_eq(map.get("passed"), Some(Json::number(14.0)))
+        assert_eq(map.get("passed"), Some(Json::number(15.0)))
         assert_eq(map.get("failed"), Some(Json::number(0.0)))
       }
       _ => fail("unexpected WKWebView JSON: " + json_str)

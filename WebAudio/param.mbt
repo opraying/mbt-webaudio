@@ -231,13 +231,67 @@ fn param_event_priority(ev : ParamEvent) -> Int32 {
 }
 
 ///|
+
+///|
+fn check_no_curve_at(
+  events : Array[ParamEvent],
+  t : Double,
+) -> Unit raise AudioError {
+  for ev in events {
+    match ev {
+      SetValueCurve(_, st_t, dur) =>
+        if t > st_t && t < st_t + dur {
+          raise NotSupported(
+            "cannot schedule AudioParam event during an active setValueCurveAtTime interval",
+          )
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn check_curve_interval_free(
+  events : Array[ParamEvent],
+  start_time : Double,
+  duration : Double,
+) -> Unit raise AudioError {
+  let end_t = start_time + duration
+  for ev in events {
+    match ev {
+      SetValueCurve(_, os, od) => {
+        let oe = os + od
+        if start_time < oe && os < end_t {
+          raise NotSupported(
+            "setValueCurveAtTime overlaps an existing setValueCurveAtTime interval",
+          )
+        }
+      }
+      _ => {
+        let et = param_event_time(ev)
+        if et > start_time && et < end_t {
+          raise NotSupported(
+            "setValueCurveAtTime overlaps an existing scheduled AudioParam event",
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
 fn insert_param_event(events : Array[ParamEvent], ev : ParamEvent) -> Unit {
   let t = param_event_time(ev)
   let p = param_event_priority(ev)
   let mut idx = events.length()
   for i = 0; i < events.length(); i = i + 1 {
     let et = param_event_time(events[i])
-    if t < et || (t == et && p < param_event_priority(events[i])) {
+    let ep = param_event_priority(events[i])
+    if t == et && p == ep {
+      events[i] = ev
+      return
+    }
+    if t < et || (t == et && p < ep) {
       idx = i
       break
     }
@@ -249,6 +303,91 @@ fn insert_param_event(events : Array[ParamEvent], ev : ParamEvent) -> Unit {
     j -= 1
   }
   events[idx] = ev
+}
+
+///|
+fn ParamState::compact_before(self : ParamState, t0 : Double) -> Unit {
+  let events = self.events
+  let n = events.length()
+  if n <= 8 {
+    return
+  }
+  let mut v = self.initial_value
+  let mut anchor_idx = -1
+  let mut anchor_v = v
+  let mut anchor_t = 0.0
+  for i = 0; i < n; i = i + 1 {
+    let ev = events[i]
+    match ev {
+      SetValue(val, st_t) => {
+        if st_t > t0 {
+          break
+        }
+        v = val
+        anchor_idx = i
+        anchor_v = v
+        anchor_t = st_t
+      }
+      LinearRamp(val, end_t) => {
+        if end_t > t0 {
+          break
+        }
+        v = val
+        anchor_idx = i
+        anchor_v = v
+        anchor_t = end_t
+      }
+      ExponentialRamp(val, end_t) => {
+        if end_t > t0 {
+          break
+        }
+        v = val
+        anchor_idx = i
+        anchor_v = v
+        anchor_t = end_t
+      }
+      SetTarget(target, st_t, tc) => {
+        if st_t > t0 {
+          break
+        }
+        if i + 1 < n {
+          let next_t = param_event_time(events[i + 1])
+          if next_t <= t0 {
+            v = if tc <= 0.0 {
+              target
+            } else {
+              target + (v - target) * @math.exp(-(next_t - st_t) / tc)
+            }
+          } else {
+            break
+          }
+        } else {
+          break
+        }
+      }
+      SetValueCurve(vals, st_t, dur) => {
+        let end_t = st_t + dur
+        if end_t > t0 {
+          break
+        }
+        v = if vals.length() > 0 { vals[vals.length() - 1] } else { v }
+        anchor_idx = i
+        anchor_v = v
+        anchor_t = end_t
+      }
+    }
+  }
+  if anchor_idx >= 8 {
+    events[0] = SetValue(anchor_v, anchor_t)
+    let mut dst = 1
+    for j = anchor_idx + 1; j < n; j = j + 1 {
+      events[dst] = events[j]
+      dst += 1
+    }
+    while events.length() > dst {
+      ignore(events.pop())
+    }
+  }
 }
 
 ///|
@@ -368,6 +507,7 @@ fn ParamState::schedule_set_value_at_time(
       "set_value_at_time requires finite value and start_time >= 0",
     )
   }
+  check_no_curve_at(self.events, start_time)
   insert_param_event(self.events, SetValue(value, start_time))
 }
 
@@ -382,6 +522,7 @@ fn ParamState::schedule_linear_ramp(
       "linear_ramp_to_value_at_time requires finite value and end_time >= 0",
     )
   }
+  check_no_curve_at(self.events, end_time)
   insert_param_event(self.events, LinearRamp(value, end_time))
 }
 
@@ -405,6 +546,7 @@ fn ParamState::schedule_exponential_ramp(
       "exponential_ramp_to_value_at_time requires matching non-zero sign",
     )
   }
+  check_no_curve_at(self.events, end_time)
   insert_param_event(self.events, ExponentialRamp(value, end_time))
 }
 
@@ -424,6 +566,7 @@ fn ParamState::schedule_set_target(
       "set_target_at_time requires finite target, start_time >= 0, time_constant >= 0",
     )
   }
+  check_no_curve_at(self.events, start_time)
   insert_param_event(self.events, SetTarget(target, start_time, time_constant))
 }
 
@@ -445,6 +588,7 @@ fn ParamState::schedule_set_value_curve(
       "set_value_curve_at_time requires start_time >= 0 and duration > 0",
     )
   }
+  check_curve_interval_free(self.events, start_time, duration)
   let copy = FixedArray::makei(values.length(), fn(i) { values[i] })
   insert_param_event(self.events, SetValueCurve(copy, start_time, duration))
 }

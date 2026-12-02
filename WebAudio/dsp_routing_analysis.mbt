@@ -20,6 +20,9 @@ priv struct AnalyserState {
   mut smoothed_mag : FixedArray[Double]
   mut last_fft_quantum : Int64
   mono_tmp : FixedArray[Double]
+  mut window : FixedArray[Double]
+  mut fft_re : FixedArray[Double]
+  mut fft_im : FixedArray[Double]
 }
 
 ///|
@@ -32,18 +35,18 @@ fn AnalyserState::ensure_fft_updated(
   }
   let n = self.fft_size
   let rlen = self.ring_len
-  let td = FixedArray::make(n, 0.0)
+  let re = self.fft_re
+  let im = self.fft_im
+  let win = self.window
   let start = self.write_pos - n
   for i = 0; i < n; i = i + 1 {
     let mut idx = (start + i) % rlen
     if idx < 0 {
       idx += rlen
     }
-    td[i] = self.ring[idx]
+    re[i] = self.ring[idx] * win[i]
+    im[i] = 0.0
   }
-  let re = FixedArray::make(n, 0.0)
-  let im = FixedArray::make(n, 0.0)
-  apply_blackman_window(td, re, n)
   fft_radix2_inplace(re, im)
 
   let bins = n / 2
@@ -180,6 +183,7 @@ priv struct SplitterState {
 ///|
 priv struct MergerState {
   num_inputs : Int32
+  mono_scratch : FixedArray[Double]
 }
 
 ///|
@@ -219,7 +223,7 @@ fn AudioGraph::process_merger(
     node.out_buf = alloc_planar(n)
   }
   clear_planar(node.out_buf)
-  let mono_tmp = FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0)
+  let mono_tmp = st.mono_scratch
   for edge in node.inputs {
     let port = edge.dst_input
     if port < 0 || port >= n {

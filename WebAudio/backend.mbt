@@ -148,20 +148,24 @@ pub(open) trait AudioBackend {
     node_id : Int32,
     count : Int32,
   ) -> Unit raise AudioError
+  /// Query a node's `ChannelCountMode`.
+  fn node_channel_count_mode(Self, ctx_id : Int32, node_id : Int32) -> ChannelCountMode
   /// Set a node's `ChannelCountMode`.
   fn node_set_channel_count_mode(
     Self,
     ctx_id : Int32,
     node_id : Int32,
     mode : ChannelCountMode,
-  ) -> Unit
+  ) -> Unit raise AudioError
+  /// Query a node's `ChannelInterpretation`.
+  fn node_channel_interpretation(Self, ctx_id : Int32, node_id : Int32) -> ChannelInterpretation
   /// Set a node's `ChannelInterpretation`.
   fn node_set_channel_interpretation(
     Self,
     ctx_id : Int32,
     node_id : Int32,
     interp : ChannelInterpretation,
-  ) -> Unit
+  ) -> Unit raise AudioError
 
   // AudioParam lookup & automation
   /// Resolve an `AudioParam` id belonging to `node_id` by W3C name (`"gain"`, `"frequency"`, ...).

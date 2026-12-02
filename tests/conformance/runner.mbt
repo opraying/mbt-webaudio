@@ -24,7 +24,7 @@ pub struct ConformanceSummary {
 ///|
 /// Return `true` when every conformance suite passed.
 pub fn ConformanceSummary::is_ok(self : ConformanceSummary) -> Bool {
-  self.failed == 0 && self.passed == self.total && self.total == 14
+  self.failed == 0 && self.passed == self.total && self.total == 15
 }
 
 ///|
@@ -714,6 +714,51 @@ pub async fn run_conformance_suite(
     }),
   )
 
+  // 15: Offline initial Suspended state + long 1024-tap ConvolverNode
+  cases.push(
+    run_one("15_spec_edge_cases_and_fft_convolver", async fn() {
+      let sr = 48000.0
+      let ctx = @WebAudio.OfflineAudioContext::new(
+        number_of_channels=1,
+        length=1536,
+        sample_rate=sr,
+        backend=make_backend(),
+      )
+      expect(
+        ctx.state() == @WebAudio.AudioContextState::Suspended,
+        "OfflineAudioContext must start Suspended",
+      )
+      let sig = ctx.create_buffer(1, 1536, sr)
+      sig.get_channel_data(0)[0] = Float::from_int(1)
+      let ir = ctx.create_buffer(1, 1024, sr)
+      ir.get_channel_data(0)[0] = Float::from_double(0.75)
+      ir.get_channel_data(0)[256] = Float::from_double(-0.5)
+      ir.get_channel_data(0)[768] = Float::from_double(0.25)
+      let src = ctx.create_buffer_source()
+      src.set_buffer(Some(sig))
+      let conv = ctx.create_convolver()
+      conv.set_normalize(false)
+      conv.set_buffer(Some(ir))
+      src.connect(conv)
+      conv.connect(ctx.destination())
+      src.start(when=0.0)
+      let out = ctx.start_rendering()
+      let ch = out.get_channel_data(0)
+      expect(
+        (ch[0].to_double() - 0.75).abs() < 0.05,
+        "fft convolver tap0 mismatch: \{ch[0]}",
+      )
+      expect(
+        (ch[256].to_double() + 0.5).abs() < 0.05,
+        "fft convolver tap256 mismatch: \{ch[256]}",
+      )
+      expect(
+        (ch[768].to_double() - 0.25).abs() < 0.05,
+        "fft convolver tap768 mismatch: \{ch[768]}",
+      )
+    }),
+  )
+
   let mut passed = 0
   let mut failed = 0
   for c in cases {
@@ -750,9 +795,9 @@ pub fn run_conformance_blocking(
     None =>
       {
         backend: make_backend().backend_name(),
-        total: 14,
+        total: 15,
         passed: 0,
-        failed: 14,
+        failed: 15,
         cases: [
           {
             name: "runner",

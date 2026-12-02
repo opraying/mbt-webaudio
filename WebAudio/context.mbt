@@ -480,6 +480,15 @@ pub fn BaseAudioContext::create_channel_merger(
 }
 
 ///|
+/// Query a node's channel count.
+pub fn[N : AudioNode] BaseAudioContext::channel_count(
+  self : BaseAudioContext,
+  node : N,
+) -> Int32 {
+  self.backend.node_channel_count(self.ctx_id, node.node_id())
+}
+
+///|
 /// Configure a node's channel count (`1..=32`).
 pub fn[N : AudioNode] BaseAudioContext::set_channel_count(
   self : BaseAudioContext,
@@ -490,13 +499,31 @@ pub fn[N : AudioNode] BaseAudioContext::set_channel_count(
 }
 
 ///|
+/// Query a node's `ChannelCountMode`.
+pub fn[N : AudioNode] BaseAudioContext::channel_count_mode(
+  self : BaseAudioContext,
+  node : N,
+) -> ChannelCountMode {
+  self.backend.node_channel_count_mode(self.ctx_id, node.node_id())
+}
+
+///|
 /// Configure a node's `ChannelCountMode`.
 pub fn[N : AudioNode] BaseAudioContext::set_channel_count_mode(
   self : BaseAudioContext,
   node : N,
   mode : ChannelCountMode,
-) -> Unit {
+) -> Unit raise AudioError {
   self.backend.node_set_channel_count_mode(self.ctx_id, node.node_id(), mode)
+}
+
+///|
+/// Query a node's `ChannelInterpretation`.
+pub fn[N : AudioNode] BaseAudioContext::channel_interpretation(
+  self : BaseAudioContext,
+  node : N,
+) -> ChannelInterpretation {
+  self.backend.node_channel_interpretation(self.ctx_id, node.node_id())
 }
 
 ///|
@@ -505,7 +532,7 @@ pub fn[N : AudioNode] BaseAudioContext::set_channel_interpretation(
   self : BaseAudioContext,
   node : N,
   interp : ChannelInterpretation,
-) -> Unit {
+) -> Unit raise AudioError {
   self.backend.node_set_channel_interpretation(
     self.ctx_id,
     node.node_id(),

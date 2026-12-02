@@ -58,20 +58,46 @@ fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit 
 }
 
 ///|
-fn apply_blackman_window(
-  src : FixedArray[Double],
-  dst_re : FixedArray[Double],
-  n : Int32,
+fn ifft_radix2_inplace(
+  re : FixedArray[Double],
+  im : FixedArray[Double],
 ) -> Unit {
+  let n = re.length()
+  if n <= 1 {
+    return
+  }
+  for i = 0; i < n; i = i + 1 {
+    im[i] = -im[i]
+  }
+  fft_radix2_inplace(re, im)
+  let inv_n = 1.0 / n.to_double()
+  for i = 0; i < n; i = i + 1 {
+    re[i] = re[i] * inv_n
+    im[i] = -im[i] * inv_n
+  }
+}
+
+///|
+fn make_blackman_window(n : Int32) -> FixedArray[Double] {
   let a0 = 0.42
   let a1 = 0.5
   let a2 = 0.08
   let nf = n.to_double()
-  for i = 0; i < n; i = i + 1 {
+  FixedArray::makei(n, fn(i) {
     let phase = 2.0 * @math.PI * i.to_double() / nf
-    let w = a0 - a1 * @math.cos(phase) + a2 * @math.cos(2.0 * phase)
-    dst_re[i] = src[i] * w
+    a0 - a1 * @math.cos(phase) + a2 * @math.cos(2.0 * phase)
+  })
+}
+
+///|
+fn is_block_constant(buf : FixedArray[Double]) -> Bool {
+  let v0 = buf[0]
+  for i = 1; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+    if buf[i] != v0 {
+      return false
+    }
   }
+  true
 }
 
 ///|

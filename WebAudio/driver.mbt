@@ -19,6 +19,8 @@ pub(open) trait AudioOutputStreamHandle {
   fn close(Self) -> Unit
   /// Push interleaved little-endian float32 PCM bytes and return accepted frames.
   fn push_f32_bytes(Self, pcm_le : BytesView) -> Int32
+  /// Push `frame_count` interleaved float32 frames directly from `samples` without byte encoding.
+  fn push_f32_samples(Self, samples : FixedArray[Float], frame_count : Int32) -> Int32
   /// Return the number of sample frames that can currently be pushed without blocking.
   fn available_write_frames(Self) -> Int32
   /// Return hardware/stream playback clock time in seconds.
@@ -98,6 +100,24 @@ pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn push_f32_byte
     return 0
   }
   let frames = pcm_le.length() / frame_bytes
+  self.frames_written += frames
+  frames
+}
+
+///|
+pub impl AudioOutputStreamHandle for NullAudioOutputStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  if self.closed || self.channels <= 0 || frame_count <= 0 {
+    return 0
+  }
+  let max_frames = samples.length() / self.channels
+  let frames = if frame_count < max_frames { frame_count } else { max_frames }
+  if frames <= 0 {
+    return 0
+  }
   self.frames_written += frames
   frames
 }
@@ -270,6 +290,28 @@ pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn push_f32_b
 }
 
 ///|
+pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  if self.closed || self.channels <= 0 || frame_count <= 0 {
+    return 0
+  }
+  let max_frames = samples.length() / self.channels
+  let frames = if frame_count < max_frames { frame_count } else { max_frames }
+  if frames <= 0 {
+    return 0
+  }
+  let total_samples = frames * self.channels
+  for i = 0; i < total_samples; i = i + 1 {
+    self.captured.push(samples[i])
+  }
+  self.frames_written += frames
+  frames
+}
+
+///|
 pub impl AudioOutputStreamHandle for CaptureAudioOutputStream with fn available_write_frames(
   self,
 ) {
@@ -362,6 +404,7 @@ priv struct SoftwareCtxSlot {
   offline_length : Int32
   stream : &AudioOutputStreamHandle?
   mut rendered : Bool
+  mut pump_buf : FixedArray[Float]
 }
 
 ///|
@@ -401,16 +444,10 @@ fn encode_f32_le_bytes(arr : FixedArray[Float]) -> Bytes {
   if count == 0 {
     return Bytes::make(0, b'\x00')
   }
-  let raw = FixedArray::make(count * 4, b'\x00')
-  for i = 0; i < count; i = i + 1 {
-    let bits = arr[i].reinterpret_as_uint()
-    let base = i * 4
-    raw[base] = (bits & 0xFFU).to_byte()
-    raw[base + 1] = ((bits >> 8) & 0xFFU).to_byte()
-    raw[base + 2] = ((bits >> 16) & 0xFFU).to_byte()
-    raw[base + 3] = ((bits >> 24) & 0xFFU).to_byte()
-  }
-  Bytes::makei(raw.length(), fn(i) { raw[i] })
+  Bytes::makei(count * 4, fn(idx) {
+    let bits = arr[idx >> 2].reinterpret_as_uint()
+    ((bits >> ((idx & 3) * 8)) & 0xFFU).to_byte()
+  })
 }
 
 ///|
@@ -444,7 +481,16 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_live_context(
   }
   let id = self.next_id
   self.next_id += 1
-  self.contexts.set(id, { graph, offline_length: 0, stream, rendered: false, })
+  self.contexts.set(id, {
+    graph,
+    offline_length: 0,
+    stream,
+    rendered: false,
+    pump_buf: FixedArray::make(
+      RENDER_QUANTUM_FRAMES * channels,
+      Float::from_double(0.0),
+    ),
+  })
   id
 }
 
@@ -459,6 +505,7 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_offline_context(
     raise NotSupported("OfflineAudioContext length must be >= 1")
   }
   let graph = AudioGraph::new(sample_rate~, channels~)
+  graph.suspend_ctx()
   let id = self.next_id
   self.next_id += 1
   self.contexts.set(id, {
@@ -466,6 +513,7 @@ pub impl AudioBackend for SoftwareAudioBackend with fn create_offline_context(
     offline_length: length,
     stream: None,
     rendered: false,
+    pump_buf: [],
   })
   id
 }
@@ -591,18 +639,22 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
   }
   let mut total = 0
   let ch = slot.graph.channels()
-  let tmp = FixedArray::make(
-    RENDER_QUANTUM_FRAMES * ch,
-    Float::from_double(0.0),
-  )
+  let needed = RENDER_QUANTUM_FRAMES * ch
+  if slot.pump_buf.length() < needed {
+    slot.pump_buf = FixedArray::make(needed, Float::from_double(0.0))
+  }
   match slot.stream {
     Some(st) => {
       let mut q = 0
       while q < max_quanta &&
             st.available_write_frames() >= RENDER_QUANTUM_FRAMES {
-        ignore(slot.graph.render_quantum_interleaved_f32(tmp) catch { _ => 0 })
-        let bytes = encode_f32_le_bytes(tmp)
-        let wrote = st.push_f32_bytes(bytes[:])
+        let rendered = slot.graph.render_quantum_interleaved_f32(slot.pump_buf) catch {
+          _ => 0
+        }
+        if rendered <= 0 {
+          break
+        }
+        let wrote = st.push_f32_samples(slot.pump_buf, rendered)
         if wrote <= 0 {
           break
         }
@@ -612,8 +664,10 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_pump(
     }
     None =>
       for _q = 0; _q < max_quanta; _q = _q + 1 {
-        ignore(slot.graph.render_quantum_planar())
-        total += RENDER_QUANTUM_FRAMES
+        match slot.graph.step_quantum() {
+          Some(_) => total += RENDER_QUANTUM_FRAMES
+          None => break
+        }
       }
   }
   total
@@ -690,8 +744,15 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_start_rendering_c
     )
     return
   }
+  if slot.graph.state() == Closed {
+    on_err(InvalidState("OfflineAudioContext is closed"))
+    return
+  }
   slot.rendered = true
   try {
+    if slot.graph.state() == Suspended {
+      slot.graph.resume_ctx()
+    }
     let buf = slot.graph.render_offline_buffer(slot.offline_length)
     slot.graph.close()
     on_ok(buf)
@@ -991,14 +1052,40 @@ pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_count(
 }
 
 ///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_channel_count_mode(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_channel_count_mode(s.graph, 0, node_id)
+    None => Max
+  }
+}
+
+///|
 pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_count_mode(
   self,
   ctx_id,
   node_id,
   mode,
 ) {
-  if self.slot_of(ctx_id) is Some(s) {
-    AudioBackend::node_set_channel_count_mode(s.graph, 0, node_id, mode)
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::node_set_channel_count_mode(s.graph, 0, node_id, mode)
+    None => raise InvalidState("unknown context \{ctx_id}")
+  }
+}
+
+///|
+pub impl AudioBackend for SoftwareAudioBackend with fn node_channel_interpretation(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.slot_of(ctx_id) {
+    Some(s) => AudioBackend::node_channel_interpretation(s.graph, 0, node_id)
+    None => Speakers
   }
 }
 
@@ -1009,8 +1096,10 @@ pub impl AudioBackend for SoftwareAudioBackend with fn node_set_channel_interpre
   node_id,
   interp,
 ) {
-  if self.slot_of(ctx_id) is Some(s) {
-    AudioBackend::node_set_channel_interpretation(s.graph, 0, node_id, interp)
+  match self.slot_of(ctx_id) {
+    Some(s) =>
+      AudioBackend::node_set_channel_interpretation(s.graph, 0, node_id, interp)
+    None => raise InvalidState("unknown context \{ctx_id}")
   }
 }
 

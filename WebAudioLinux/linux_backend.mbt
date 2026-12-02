@@ -228,6 +228,29 @@ pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn push_f32
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  let ch = self.inner.channels()
+  if ch <= 0 || frame_count <= 0 {
+    return 0
+  }
+  let max_f = samples.length() / ch
+  let f = if frame_count < max_f { frame_count } else { max_f }
+  if f <= 0 {
+    return 0
+  }
+  let wrote = self.inner.push_f32_samples(samples, sample_count=f * ch)
+  if wrote > 0 {
+    wrote
+  } else {
+    0
+  }
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn available_write_frames(
   self,
 ) {
@@ -252,6 +275,7 @@ pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn output_l
 /// Linux `AudioOutputDriver` creating `LinuxAudioStream` instances.
 pub struct LinuxAudioDriver {
   priv allow_null_fallback : Bool
+  priv app_name : String
   priv streams : Array[LinuxAudioStream]
 }
 
@@ -259,8 +283,9 @@ pub struct LinuxAudioDriver {
 /// Create a `LinuxAudioDriver`.
 pub fn LinuxAudioDriver::new(
   allow_null_fallback~ : Bool = true,
+  app_name~ : String = "opraying-webaudio",
 ) -> LinuxAudioDriver {
-  { allow_null_fallback, streams: [], }
+  { allow_null_fallback, app_name, streams: [], }
 }
 
 ///|
@@ -316,6 +341,7 @@ pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver with fn open_stream(
     channels~,
     buffer_frames~,
     allow_null_fallback=self.allow_null_fallback,
+    app_name=self.app_name,
   )
   self.streams.push(stream)
   stream

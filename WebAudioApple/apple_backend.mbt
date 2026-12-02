@@ -250,6 +250,18 @@ pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn push_f32
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  if frame_count <= 0 {
+    return 0
+  }
+  self.inner.push_f32_samples(samples, frame_count~)
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn available_write_frames(
   self,
 ) {
@@ -274,13 +286,17 @@ pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn output_l
 /// Apple CoreAudio `AudioOutputDriver` creating live or offline `AppleAudioStream`s.
 pub struct AppleAudioDriver {
   priv offline : Bool
+  priv allow_offline_fallback : Bool
   priv streams : Array[AppleAudioStream]
 }
 
 ///|
 /// Create a live Apple CoreAudio `AppleAudioDriver`.
-pub fn AppleAudioDriver::new(offline~ : Bool = false) -> AppleAudioDriver {
-  { offline, streams: [], }
+pub fn AppleAudioDriver::new(
+  offline~ : Bool = false,
+  allow_offline_fallback~ : Bool = false,
+) -> AppleAudioDriver {
+  { offline, allow_offline_fallback, streams: [], }
 }
 
 ///|
@@ -323,7 +339,24 @@ pub impl @WebAudio.AudioOutputDriver for AppleAudioDriver with fn open_stream(
   let stream = if self.offline {
     AppleAudioStream::open_offline(sample_rate~, channels~, frames_per_buffer~)
   } else {
-    AppleAudioStream::open(sample_rate~, channels~, frames_per_buffer~)
+    let live_res : Result[AppleAudioStream, @WebAudio.AudioError] = Ok(
+      AppleAudioStream::open(sample_rate~, channels~, frames_per_buffer~),
+    ) catch {
+      err => Err(err)
+    }
+    match live_res {
+      Ok(s) => s
+      Err(err) =>
+        if self.allow_offline_fallback {
+          AppleAudioStream::open_offline(
+            sample_rate~,
+            channels~,
+            frames_per_buffer~,
+          )
+        } else {
+          raise err
+        }
+    }
   }
   self.streams.push(stream)
   stream
@@ -338,8 +371,11 @@ pub struct AppleAudioBackend {
 
 ///|
 /// Create an `AppleAudioBackend` (pass `offline=true` for deterministic non-hardware ring rendering).
-pub fn AppleAudioBackend::new(offline~ : Bool = false) -> AppleAudioBackend {
-  let driver = AppleAudioDriver::new(offline~)
+pub fn AppleAudioBackend::new(
+  offline~ : Bool = false,
+  allow_offline_fallback~ : Bool = false,
+) -> AppleAudioBackend {
+  let driver = AppleAudioDriver::new(offline~, allow_offline_fallback~)
   let inner = @WebAudio.SoftwareAudioBackend::new(driver)
   { driver, inner, }
 }

@@ -20,14 +20,14 @@ pub fn AppleAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
 pub fn AppleAudioBackend::driver(Self) -> AppleAudioDriver
 pub fn AppleAudioBackend::hardware_backend_name(Self) -> String
 pub fn AppleAudioBackend::last_stream(Self) -> AppleAudioStream?
-pub fn AppleAudioBackend::new(offline? : Bool) -> Self
+pub fn AppleAudioBackend::new(offline? : Bool, allow_offline_fallback? : Bool) -> Self
 pub fn AppleAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
 
 pub struct AppleAudioDriver {
   // private fields
 }
 pub fn AppleAudioDriver::last_stream(Self) -> AppleAudioStream?
-pub fn AppleAudioDriver::new(offline? : Bool) -> Self
+pub fn AppleAudioDriver::new(offline? : Bool, allow_offline_fallback? : Bool) -> Self
 pub impl @WebAudio.AudioOutputDriver for AppleAudioDriver
 
 pub struct AppleAudioStream {

@@ -6,7 +6,7 @@
 ///    pumps a 440 Hz sine wave, and verifies `played_frames > 0UL`.
 
 ///|
-test "Linux PulseAudio runs 14/14 W3C conformance and live playback via opraying/linux/Audio" {
+test "Linux PulseAudio runs 15/15 W3C conformance and live playback via opraying/linux/Audio" {
   let summary = @conf.run_conformance_blocking(fn() {
     @linux_audio.LinuxAudioBackend::new(allow_null_fallback=true).as_backend()
   })
@@ -14,7 +14,7 @@ test "Linux PulseAudio runs 14/14 W3C conformance and live playback via opraying
   if !summary.is_ok() {
     fail("Linux conformance failed: " + summary.to_json_string())
   }
-  assert_eq(summary.passed, 14)
+  assert_eq(summary.passed, 15)
   assert_eq(summary.failed, 0)
 
   let expect_pulse = @env.get_env_var("MBT_WEBAUDIO_EXPECT_PULSE") == Some("1")

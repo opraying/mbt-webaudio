@@ -391,3 +391,301 @@ test "WebAudio: ChannelSplitterNode and ChannelMergerNode swap stereo channels" 
   assert_true((out.get_channel_data(0)[64].to_double() + 0.25).abs() < 1.0e-4)
   assert_true((out.get_channel_data(1)[64].to_double() - 0.75).abs() < 1.0e-4)
 }
+
+///|
+test "WebAudio: OfflineAudioContext starts Suspended and closes after render" {
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=256,
+    sample_rate=48000.0,
+  )
+  assert_eq(ctx.state(), Suspended)
+  let cs = ctx.create_constant_source()
+  cs.offset().set_value(0.5)
+  cs.connect(ctx.destination())
+  cs.start(when=0.0)
+  let out = ctx.start_rendering_sync()
+  assert_eq(ctx.state(), Closed)
+  assert_true((out.get_channel_data(0)[64].to_double() - 0.5).abs() < 1.0e-4)
+  let second_ok = try {
+    ignore(ctx.start_rendering_sync())
+    true
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => false
+    _ => true
+  }
+  assert_eq(second_ok, false)
+}
+
+///|
+test "WebAudio: stop() before start() and BufferSource buffer reassignment raise InvalidState" {
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=256,
+    sample_rate=48000.0,
+  )
+  let osc = ctx.create_oscillator()
+  let osc_stop_threw = try {
+    osc.stop(when=0.0)
+    false
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => true
+    _ => false
+  }
+  assert_true(osc_stop_threw)
+
+  let cs = ctx.create_constant_source()
+  let cs_stop_threw = try {
+    cs.stop(when=0.0)
+    false
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => true
+    _ => false
+  }
+  assert_true(cs_stop_threw)
+
+  let bs = ctx.create_buffer_source()
+  let bs_stop_threw = try {
+    bs.stop(when=0.0)
+    false
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => true
+    _ => false
+  }
+  assert_true(bs_stop_threw)
+
+  let b1 = ctx.create_buffer(1, 64, 48000.0)
+  let b2 = ctx.create_buffer(1, 64, 48000.0)
+  bs.set_buffer(Some(b1))
+  let reassign_threw = try {
+    bs.set_buffer(Some(b2))
+    false
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => true
+    _ => false
+  }
+  assert_true(reassign_threw)
+}
+
+///|
+test "WebAudio: AudioParam same-time replacement, curve exclusivity, unclamped modulation, and compaction" {
+  let sr = 48000.0
+  // 1. Same-time event replacement & SetValueCurve exclusivity
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=512,
+    sample_rate=sr,
+  )
+  let cs = ctx.create_constant_source()
+  let curve : FixedArray[Double] = [0.75, 0.5]
+  ignore(
+    cs
+    .offset()
+    .set_value_at_time(0.25, 0.0)
+    .set_value_at_time(0.75, 0.0) // replaces 0.25 at t=0
+    .set_value_curve_at_time(curve[:], 128.0 / sr, 128.0 / sr),
+  )
+  let overlap_threw = try {
+    ignore(cs.offset().set_value_at_time(0.1, 192.0 / sr))
+    false
+  } catch {
+    @WebAudio.AudioError::NotSupported(_) => true
+    _ => false
+  }
+  assert_true(overlap_threw)
+  cs.connect(ctx.destination())
+  cs.start(when=0.0)
+  let out = ctx.start_rendering_sync()
+  let ch = out.get_channel_data(0)
+  assert_true((ch[32].to_double() - 0.75).abs() < 1.0e-4)
+  assert_true((ch[300].to_double() - 0.5).abs() < 1.0e-4)
+
+  // 2. Unclamped intrinsic set_value + negative modulation sums before clamping
+  let ctx2 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=256,
+    sample_rate=sr,
+  )
+  let sig = ctx2.create_constant_source()
+  sig.offset().set_value(1.0)
+  let mod_src = ctx2.create_constant_source()
+  mod_src.offset().set_value(-1.5)
+  let pan = ctx2.create_stereo_panner()
+  // pan range is [-1, 1]; set intrinsic to +1.5 and modulate by -1.5 => 0.0 (center)
+  pan.pan().set_value(1.5)
+  assert_true((pan.pan().value() - 1.0).abs() < 1.0e-6)
+  mod_src.connect_param(pan.pan())
+  sig.connect(pan)
+  pan.connect(ctx2.destination())
+  sig.start(when=0.0)
+  mod_src.start(when=0.0)
+  let out2 = ctx2.start_rendering_sync()
+  let l = out2.get_channel_data(0)[64].to_double()
+  let r = out2.get_channel_data(1)[64].to_double()
+  assert_true((l - r).abs() < 1.0e-3 && l > 0.65)
+
+  // 3. Long timeline compaction accuracy (300 historical events)
+  let ctx3 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=4096,
+    sample_rate=sr,
+  )
+  let cs3 = ctx3.create_constant_source()
+  for k = 0; k < 300; k = k + 1 {
+    let t = (k * 10).to_double() / sr
+    ignore(cs3.offset().set_value_at_time(0.1 + 0.001 * k.to_double(), t))
+  }
+  ignore(cs3.offset().set_value_at_time(0.9, 3200.0 / sr))
+  cs3.connect(ctx3.destination())
+  cs3.start(when=0.0)
+  let out3 = ctx3.start_rendering_sync()
+  assert_true((out3.get_channel_data(0)[3500].to_double() - 0.9).abs() < 1.0e-4)
+}
+
+///|
+test "WebAudio: ConvolverNode partitioned FFT (2048-tap), 4ch true-stereo, and dynamic normalize" {
+  let sr = 48000.0
+  // 1. Long 2048-tap IR triggers zero-latency uniform partitioned FFT convolution
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=2560,
+    sample_rate=sr,
+  )
+  let sig = ctx.create_buffer(1, 2560, sr)
+  sig.get_channel_data(0)[0] = Float::from_int(1)
+  let ir = ctx.create_buffer(1, 2048, sr)
+  ir.get_channel_data(0)[0] = Float::from_double(0.75)
+  ir.get_channel_data(0)[128] = Float::from_double(-0.5)
+  ir.get_channel_data(0)[512] = Float::from_double(0.25)
+  ir.get_channel_data(0)[1500] = Float::from_double(0.125)
+  let src = ctx.create_buffer_source()
+  src.set_buffer(Some(sig))
+  let conv = ctx.create_convolver()
+  conv.set_buffer(Some(ir))
+  // Dynamic normalize toggle after set_buffer must update scale immediately!
+  conv.set_normalize(false)
+  src.connect(conv)
+  conv.connect(ctx.destination())
+  src.start(when=0.0)
+  let out = ctx.start_rendering_sync()
+  let ch = out.get_channel_data(0)
+  assert_true((ch[0].to_double() - 0.75).abs() < 1.0e-4)
+  assert_true((ch[128].to_double() + 0.5).abs() < 1.0e-4)
+  assert_true((ch[512].to_double() - 0.25).abs() < 1.0e-4)
+  assert_true((ch[1500].to_double() - 0.125).abs() < 1.0e-4)
+  assert_true(ch[200].to_double().abs() < 1.0e-4)
+
+  // 2. True-stereo 4-channel IR matrixing: L = inL*ir0 + inR*ir2, R = inL*ir1 + inR*ir3
+  let ctx4 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=512,
+    sample_rate=sr,
+  )
+  let sig2 = ctx4.create_buffer(2, 512, sr)
+  sig2.get_channel_data(0)[0] = Float::from_double(1.0)
+  sig2.get_channel_data(1)[0] = Float::from_double(0.5)
+  let ir4 = ctx4.create_buffer(4, 256, sr)
+  ir4.get_channel_data(0)[10] = Float::from_double(0.4) // inL -> outL
+  ir4.get_channel_data(1)[10] = Float::from_double(0.2) // inL -> outR
+  ir4.get_channel_data(2)[10] = Float::from_double(0.6) // inR -> outL
+  ir4.get_channel_data(3)[10] = Float::from_double(0.8) // inR -> outR
+  let src4 = ctx4.create_buffer_source()
+  src4.set_buffer(Some(sig2))
+  let conv4 = ctx4.create_convolver()
+  conv4.set_normalize(false)
+  conv4.set_buffer(Some(ir4))
+  src4.connect(conv4)
+  conv4.connect(ctx4.destination())
+  src4.start(when=0.0)
+  let out4 = ctx4.start_rendering_sync()
+  // L[10] = 1.0*0.4 + 0.5*0.6 = 0.7; R[10] = 1.0*0.2 + 0.5*0.8 = 0.6
+  assert_true((out4.get_channel_data(0)[10].to_double() - 0.7).abs() < 1.0e-4)
+  assert_true((out4.get_channel_data(1)[10].to_double() - 0.6).abs() < 1.0e-4)
+}
+
+///|
+test "WebAudio: W3C AudioNode channel constraints and one-shot voice retirement" {
+  let sr = 48000.0
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=1024,
+    sample_rate=sr,
+  )
+  let base = ctx.as_base()
+  let splitter = ctx.create_channel_splitter(number_of_outputs=2)
+  assert_eq(base.channel_count(splitter), 2)
+  assert_eq(base.channel_count_mode(splitter), Explicit)
+  assert_eq(base.channel_interpretation(splitter), Discrete)
+  let splitter_bad = try {
+    base.set_channel_count(splitter, 4)
+    false
+  } catch {
+    @WebAudio.AudioError::InvalidState(_) => true
+    _ => false
+  }
+  assert_true(splitter_bad)
+
+  let pan = ctx.create_stereo_panner()
+  let pan_bad = try {
+    base.set_channel_count_mode(pan, Max)
+    false
+  } catch {
+    @WebAudio.AudioError::NotSupported(_) => true
+    _ => false
+  }
+  assert_true(pan_bad)
+
+  let dst_bad = try {
+    ctx.destination().set_channel_count(4)
+    false
+  } catch {
+    @WebAudio.AudioError::IndexSize(_) => true
+    _ => false
+  }
+  assert_true(dst_bad)
+
+  // Spawn 500 short one-shot oscillators that stop in quantum 0 + 1 sustained oscillator
+  let bus = ctx.create_gain()
+  bus.gain().set_value(0.5)
+  bus.connect(ctx.destination())
+  for _ in 0..<500 {
+    let o = ctx.create_oscillator()
+    o.frequency().set_value(440.0)
+    o.connect(bus)
+    o.start(when=0.0)
+    o.stop(when=64.0 / sr)
+  }
+  let cs = ctx.create_constant_source()
+  cs.offset().set_value(0.5)
+  cs.connect(bus)
+  cs.start(when=256.0 / sr)
+  let out = ctx.start_rendering_sync()
+  // After all 500 one-shots retire, only cs (0.5 * 0.5 = 0.25) remains cleanly
+  assert_true((out.get_channel_data(0)[512].to_double() - 0.25).abs() < 1.0e-4)
+}
+
+///|
+test "WebAudio: Zero-copy live AudioContext::pump into CaptureAudioOutputDriver" {
+  let drv = @WebAudio.CaptureAudioOutputDriver::new()
+  let ctx = @WebAudio.AudioContext::new(
+    sample_rate=48000.0,
+    channels=2,
+    driver=drv,
+  )
+  let cs = ctx.create_constant_source()
+  cs.offset().set_value(0.25)
+  cs.connect(ctx.destination())
+  cs.start(when=0.0)
+  let frames = ctx.pump(max_quanta=4)
+  assert_eq(frames, 512)
+  match drv.last_stream() {
+    Some(s) => {
+      assert_eq(s.captured_frames(), 512)
+      let samples = s.captured_samples()
+      assert_eq(samples.length(), 1024)
+      assert_true((samples[100].to_double() - 0.25).abs() < 1.0e-5)
+    }
+    None => fail("expected CaptureAudioOutputStream")
+  }
+  ctx.close_sync()
+}

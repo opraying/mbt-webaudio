@@ -81,6 +81,30 @@ fn map_ctx_state(s : @JsAudio.AudioContextState) -> @WebAudio.AudioContextState 
 }
 
 ///|
+fn map_chan_mode_from_js(
+  m : @JsAudio.ChannelCountMode,
+) -> @WebAudio.ChannelCountMode {
+  match m {
+    @JsAudio.ChannelCountMode::Max => @WebAudio.ChannelCountMode::Max
+    @JsAudio.ChannelCountMode::ClampedMax =>
+      @WebAudio.ChannelCountMode::ClampedMax
+    @JsAudio.ChannelCountMode::Explicit => @WebAudio.ChannelCountMode::Explicit
+  }
+}
+
+///|
+fn map_chan_interp_from_js(
+  v : @JsAudio.ChannelInterpretation,
+) -> @WebAudio.ChannelInterpretation {
+  match v {
+    @JsAudio.ChannelInterpretation::Speakers =>
+      @WebAudio.ChannelInterpretation::Speakers
+    @JsAudio.ChannelInterpretation::Discrete =>
+      @WebAudio.ChannelInterpretation::Discrete
+  }
+}
+
+///|
 fn map_chan_mode_to_js(
   m : @WebAudio.ChannelCountMode,
 ) -> @JsAudio.ChannelCountMode {
@@ -1280,6 +1304,18 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel
 }
 
 ///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_channel_count_mode(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.get_node(ctx_id, node_id) {
+    Some(n) => map_chan_mode_from_js(n.as_audio_node().channel_count_mode())
+    None => @WebAudio.ChannelCountMode::Max
+  }
+}
+
+///|
 pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel_count_mode(
   self,
   ctx_id,
@@ -1290,6 +1326,19 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel
     Some(n) =>
       n.as_audio_node().set_channel_count_mode(map_chan_mode_to_js(mode))
     None => ()
+  }
+}
+
+///|
+pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_channel_interpretation(
+  self,
+  ctx_id,
+  node_id,
+) {
+  match self.get_node(ctx_id, node_id) {
+    Some(n) =>
+      map_chan_interp_from_js(n.as_audio_node().channel_interpretation())
+    None => @WebAudio.ChannelInterpretation::Speakers
   }
 }
 
@@ -2481,6 +2530,35 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
         (pcm_le[off + 2].to_uint() << 16) |
         (pcm_le[off + 3].to_uint() << 24)
       self.state.ring[base + c] = Float::reinterpret_from_uint(bits)
+    }
+    self.state.w_pos += 1
+  }
+  n
+}
+
+///|
+pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  if self.state.closed || self.state.channels <= 0 || frame_count <= 0 {
+    return 0
+  }
+  let ch = self.state.channels
+  let max_frames = samples.length() / ch
+  let frames = if frame_count < max_frames { frame_count } else { max_frames }
+  let queued = self.state.w_pos - self.state.r_pos
+  let free = self.state.cap - queued
+  let n = if frames < free { frames } else { free }
+  if n <= 0 {
+    return 0
+  }
+  for i = 0; i < n; i = i + 1 {
+    let base = self.state.w_pos % self.state.cap * ch
+    let src_base = i * ch
+    for c = 0; c < ch; c = c + 1 {
+      self.state.ring[base + c] = samples[src_base + c]
     }
     self.state.w_pos += 1
   }

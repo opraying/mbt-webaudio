@@ -37,6 +37,15 @@ pub fn AudioDestinationNode::channel_count(
 }
 
 ///|
+/// Configure the channel count on the destination node (`1..=max_channel_count`).
+pub fn AudioDestinationNode::set_channel_count(
+  self : AudioDestinationNode,
+  count : Int32,
+) -> Unit raise AudioError {
+  self.backend.node_set_channel_count(self.ctx_id, self.id, count)
+}
+
+///|
 /// 3D spatial listener belonging to a `BaseAudioContext` (`AudioListener`).
 pub struct AudioListener {
   priv pos_x : AudioParam

@@ -221,8 +221,11 @@ fn AudioGraph::process_wave_shaper(
 }
 
 // ============================================================================
-// ConvolverNode (W3C equal-power IR normalization + FIR convolution)
+// ConvolverNode (W3C equal-power IR normalization + FIR / Partitioned FFT)
 // ============================================================================
+
+///|
+const CONVOLVER_FFT_SIZE : Int32 = 256
 
 ///|
 priv struct ConvolverState {
@@ -233,6 +236,16 @@ priv struct ConvolverState {
   mut scale : Double
   mut hist : Array[FixedArray[Double]]
   mut hist_pos : Int32
+  mut use_fft : Bool
+  mut num_parts : Int32
+  mut ir_spec_re : Array[Array[FixedArray[Double]]]
+  mut ir_spec_im : Array[Array[FixedArray[Double]]]
+  mut fdl_re : Array[Array[FixedArray[Double]]]
+  mut fdl_im : Array[Array[FixedArray[Double]]]
+  mut fdl_pos : Int32
+  mut overlap : Array[FixedArray[Double]]
+  acc_re : FixedArray[Double]
+  acc_im : FixedArray[Double]
 }
 
 ///|
@@ -258,9 +271,8 @@ fn compute_convolver_scale(buf : AudioBuffer, normalize : Bool) -> Double {
     power = min_power
   }
   let mut scale = 1.0 / power * gain_calibration
-  scale = scale * (gain_calibration_sample_rate / buf.sample_rate())
-  // Match W3C ConvolverNode normalization constant scaling
-  scale * 40.0
+  scale = scale * (gain_calibration_sample_rate / buf.sample_rate()).sqrt()
+  scale
 }
 
 ///|
@@ -273,20 +285,110 @@ fn ConvolverState::set_ir(self : ConvolverState, buf : AudioBuffer?) -> Unit {
       self.scale = 1.0
       self.hist = []
       self.hist_pos = 0
+      self.use_fft = false
+      self.num_parts = 0
+      self.ir_spec_re = []
+      self.ir_spec_im = []
+      self.fdl_re = []
+      self.fdl_im = []
+      self.fdl_pos = 0
+      self.overlap = []
     }
     Some(b) => {
       let ch = b.number_of_channels()
-      let raw_len = b.length()
-      let len = if raw_len > 32768 { 32768 } else { raw_len }
-      let ir = Array::makei(ch, fn(c) {
-        FixedArray::makei(len, fn(i) { b.channels[c][i].to_double() })
-      })
-      self.ir = ir
+      let len = b.length()
       self.ir_len = len
       self.scale = compute_convolver_scale(b, self.normalize)
-      let out_ch = if ch >= 2 { 2 } else { 1 }
-      self.hist = Array::makei(out_ch, _ => FixedArray::make(len, 0.0))
-      self.hist_pos = 0
+      if len <= 64 {
+        self.use_fft = false
+        self.num_parts = 0
+        self.ir_spec_re = []
+        self.ir_spec_im = []
+        self.fdl_re = []
+        self.fdl_im = []
+        self.fdl_pos = 0
+        self.overlap = []
+        self.ir = Array::makei(ch, fn(c) {
+          FixedArray::makei(len, fn(i) { b.channels[c][i].to_double() })
+        })
+        self.hist = Array::makei(2, _ => FixedArray::make(len, 0.0))
+        self.hist_pos = 0
+      } else {
+        self.use_fft = true
+        self.ir = []
+        self.hist = []
+        self.hist_pos = 0
+        let block = RENDER_QUANTUM_FRAMES
+        let fft_n = CONVOLVER_FFT_SIZE
+        let num_parts = (len + block - 1) / block
+        self.num_parts = num_parts
+        self.ir_spec_re = Array::makei(ch, fn(c) {
+          let plane = b.channels[c]
+          Array::makei(num_parts, fn(p) {
+            let re = FixedArray::make(fft_n, 0.0)
+            let im = FixedArray::make(fft_n, 0.0)
+            let base = p * block
+            for i = 0; i < block; i = i + 1 {
+              if base + i < len {
+                re[i] = plane[base + i].to_double()
+              }
+            }
+            fft_radix2_inplace(re, im)
+            re
+          })
+        })
+        self.ir_spec_im = Array::makei(ch, fn(c) {
+          let plane = b.channels[c]
+          Array::makei(num_parts, fn(p) {
+            let re = FixedArray::make(fft_n, 0.0)
+            let im = FixedArray::make(fft_n, 0.0)
+            let base = p * block
+            for i = 0; i < block; i = i + 1 {
+              if base + i < len {
+                re[i] = plane[base + i].to_double()
+              }
+            }
+            fft_radix2_inplace(re, im)
+            im
+          })
+        })
+        self.fdl_re = Array::makei(2, _ => {
+          Array::makei(num_parts, _ => FixedArray::make(fft_n, 0.0))
+        })
+        self.fdl_im = Array::makei(2, _ => {
+          Array::makei(num_parts, _ => FixedArray::make(fft_n, 0.0))
+        })
+        self.fdl_pos = 0
+        self.overlap = Array::makei(2, _ => FixedArray::make(block, 0.0))
+      }
+    }
+  }
+}
+
+///|
+fn convolver_accum_spec(
+  fdl_re : Array[FixedArray[Double]],
+  fdl_im : Array[FixedArray[Double]],
+  ir_re : Array[FixedArray[Double]],
+  ir_im : Array[FixedArray[Double]],
+  fdl_pos : Int32,
+  num_parts : Int32,
+  acc_re : FixedArray[Double],
+  acc_im : FixedArray[Double],
+) -> Unit {
+  let fft_n = CONVOLVER_FFT_SIZE
+  for p = 0; p < num_parts; p = p + 1 {
+    let mut slot = fdl_pos - p
+    if slot < 0 {
+      slot += num_parts
+    }
+    let xr = fdl_re[slot]
+    let xi = fdl_im[slot]
+    let hr = ir_re[p]
+    let hi = ir_im[p]
+    for k = 0; k < fft_n; k = k + 1 {
+      acc_re[k] += xr[k] * hr[k] - xi[k] * hi[k]
+      acc_im[k] += xr[k] * hi[k] + xi[k] * hr[k]
     }
   }
 }
@@ -299,7 +401,8 @@ fn AudioGraph::process_convolver(
   mixed : Array[FixedArray[Double]],
 ) -> Unit {
   let in_ch = mixed.length()
-  if st.ir_len == 0 || st.ir.length() == 0 {
+  let ir_ch = if st.use_fft { st.ir_spec_re.length() } else { st.ir.length() }
+  if st.ir_len == 0 || ir_ch == 0 {
     let out_ch = if in_ch < 1 { 1 } else { in_ch }
     if node.out_buf.length() != out_ch {
       node.out_buf = alloc_planar(out_ch)
@@ -307,33 +410,142 @@ fn AudioGraph::process_convolver(
     clear_planar(node.out_buf)
     return
   }
-  let ir_ch = st.ir.length()
   let out_ch = if in_ch == 1 && ir_ch == 1 { 1 } else { 2 }
   if node.out_buf.length() != out_ch {
     node.out_buf = alloc_planar(out_ch)
   }
-  if st.hist.length() < out_ch {
-    st.hist = Array::makei(out_ch, _ => FixedArray::make(st.ir_len, 0.0))
-    st.hist_pos = 0
-  }
-  let ir_len = st.ir_len
   let scale = st.scale
-  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-    let wp = st.hist_pos
-    for c = 0; c < out_ch; c = c + 1 {
-      let in_sample = if c < in_ch { mixed[c][i] } else { mixed[0][i] }
-      st.hist[c][wp] = in_sample
-      let ir_plane = if c < ir_ch { st.ir[c] } else { st.ir[0] }
-      let mut acc = 0.0
-      let mut idx = wp
-      for k = 0; k < ir_len; k = k + 1 {
-        acc += st.hist[c][idx] * ir_plane[k]
-        idx = if idx == 0 { ir_len - 1 } else { idx - 1 }
+  if !st.use_fft {
+    let ir_len = st.ir_len
+    let in_l = mixed[0]
+    let in_r = if in_ch >= 2 { mixed[1] } else { mixed[0] }
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      let wp = st.hist_pos
+      st.hist[0][wp] = in_l[i]
+      if in_ch >= 2 || ir_ch == 4 {
+        st.hist[1][wp] = in_r[i]
       }
-      node.out_buf[c][i] = acc * scale
+      if ir_ch == 4 {
+        let mut acc_l = 0.0
+        let mut acc_r = 0.0
+        let mut idx = wp
+        let ir0 = st.ir[0]
+        let ir1 = st.ir[1]
+        let ir2 = st.ir[2]
+        let ir3 = st.ir[3]
+        for k = 0; k < ir_len; k = k + 1 {
+          let xl = st.hist[0][idx]
+          let xr = st.hist[1][idx]
+          acc_l += xl * ir0[k] + xr * ir2[k]
+          acc_r += xl * ir1[k] + xr * ir3[k]
+          idx = if idx == 0 { ir_len - 1 } else { idx - 1 }
+        }
+        node.out_buf[0][i] = acc_l * scale
+        node.out_buf[1][i] = acc_r * scale
+      } else {
+        for c = 0; c < out_ch; c = c + 1 {
+          let h_ch = if c < in_ch { c } else { 0 }
+          let ir_plane = if c < ir_ch { st.ir[c] } else { st.ir[0] }
+          let hist_c = st.hist[h_ch]
+          let mut acc = 0.0
+          let mut idx = wp
+          for k = 0; k < ir_len; k = k + 1 {
+            acc += hist_c[idx] * ir_plane[k]
+            idx = if idx == 0 { ir_len - 1 } else { idx - 1 }
+          }
+          node.out_buf[c][i] = acc * scale
+        }
+      }
+      st.hist_pos = (wp + 1) % ir_len
     }
-    st.hist_pos = (wp + 1) % ir_len
+    return
   }
+  // Zero-latency uniform partitioned overlap-add FFT convolution (B = 128, N = 256)
+  let block = RENDER_QUANTUM_FRAMES
+  let fft_n = CONVOLVER_FFT_SIZE
+  let num_parts = st.num_parts
+  let pos = st.fdl_pos
+  let need_in2 = in_ch >= 2 || ir_ch == 4
+  let in_active = if need_in2 { 2 } else { 1 }
+  for c = 0; c < in_active; c = c + 1 {
+    let src = if c < in_ch { mixed[c] } else { mixed[0] }
+    let xr = st.fdl_re[c][pos]
+    let xi = st.fdl_im[c][pos]
+    for i = 0; i < block; i = i + 1 {
+      xr[i] = src[i]
+      xi[i] = 0.0
+    }
+    for i = block; i < fft_n; i = i + 1 {
+      xr[i] = 0.0
+      xi[i] = 0.0
+    }
+    fft_radix2_inplace(xr, xi)
+  }
+  let acc_re = st.acc_re
+  let acc_im = st.acc_im
+  if ir_ch == 4 {
+    // True-stereo: L = inL * ir0 + inR * ir2, R = inL * ir1 + inR * ir3
+    for out_c = 0; out_c < 2; out_c = out_c + 1 {
+      for k = 0; k < fft_n; k = k + 1 {
+        acc_re[k] = 0.0
+        acc_im[k] = 0.0
+      }
+      convolver_accum_spec(
+        st.fdl_re[0],
+        st.fdl_im[0],
+        st.ir_spec_re[out_c],
+        st.ir_spec_im[out_c],
+        pos,
+        num_parts,
+        acc_re,
+        acc_im,
+      )
+      convolver_accum_spec(
+        st.fdl_re[1],
+        st.fdl_im[1],
+        st.ir_spec_re[out_c + 2],
+        st.ir_spec_im[out_c + 2],
+        pos,
+        num_parts,
+        acc_re,
+        acc_im,
+      )
+      ifft_radix2_inplace(acc_re, acc_im)
+      let dst = node.out_buf[out_c]
+      let ov = st.overlap[out_c]
+      for i = 0; i < block; i = i + 1 {
+        dst[i] = (acc_re[i] + ov[i]) * scale
+        ov[i] = acc_re[block + i]
+      }
+    }
+  } else {
+    for out_c = 0; out_c < out_ch; out_c = out_c + 1 {
+      let in_idx = if out_c < in_ch { out_c } else { 0 }
+      let ir_idx = if out_c < ir_ch { out_c } else { 0 }
+      for k = 0; k < fft_n; k = k + 1 {
+        acc_re[k] = 0.0
+        acc_im[k] = 0.0
+      }
+      convolver_accum_spec(
+        st.fdl_re[in_idx],
+        st.fdl_im[in_idx],
+        st.ir_spec_re[ir_idx],
+        st.ir_spec_im[ir_idx],
+        pos,
+        num_parts,
+        acc_re,
+        acc_im,
+      )
+      ifft_radix2_inplace(acc_re, acc_im)
+      let dst = node.out_buf[out_c]
+      let ov = st.overlap[out_c]
+      for i = 0; i < block; i = i + 1 {
+        dst[i] = (acc_re[i] + ov[i]) * scale
+        ov[i] = acc_re[block + i]
+      }
+    }
+  }
+  st.fdl_pos = (pos + 1) % num_parts
 }
 
 // ============================================================================
@@ -360,33 +572,66 @@ fn AudioGraph::process_stereo_panner(
   let out_l = node.out_buf[0]
   let out_r = node.out_buf[1]
   let half_pi = 0.5 * @math.PI
+  let pan_const = is_block_constant(st.pan_buf)
   if mixed.length() <= 1 {
     let in_m = mixed[0]
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      let p = clamp_d(st.pan_buf[i], -1.0, 1.0)
+    if pan_const {
+      let p = clamp_d(st.pan_buf[0], -1.0, 1.0)
       let x = (p + 1.0) * 0.5
       let gl = @math.cos(x * half_pi)
       let gr = @math.sin(x * half_pi)
-      let s = in_m[i]
-      out_l[i] = s * gl
-      out_r[i] = s * gr
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        let s = in_m[i]
+        out_l[i] = s * gl
+        out_r[i] = s * gr
+      }
+    } else {
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        let p = clamp_d(st.pan_buf[i], -1.0, 1.0)
+        let x = (p + 1.0) * 0.5
+        let gl = @math.cos(x * half_pi)
+        let gr = @math.sin(x * half_pi)
+        let s = in_m[i]
+        out_l[i] = s * gl
+        out_r[i] = s * gr
+      }
     }
   } else {
     let in_l = mixed[0]
     let in_r = mixed[1]
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      let p = clamp_d(st.pan_buf[i], -1.0, 1.0)
+    if pan_const {
+      let p = clamp_d(st.pan_buf[0], -1.0, 1.0)
       let x = if p <= 0.0 { p + 1.0 } else { p }
       let gl = @math.cos(x * half_pi)
       let gr = @math.sin(x * half_pi)
-      let sl = in_l[i]
-      let sr = in_r[i]
       if p <= 0.0 {
-        out_l[i] = sl + sr * gl
-        out_r[i] = sr * gr
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          let sr = in_r[i]
+          out_l[i] = in_l[i] + sr * gl
+          out_r[i] = sr * gr
+        }
       } else {
-        out_l[i] = sl * gl
-        out_r[i] = sr + sl * gr
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          let sl = in_l[i]
+          out_l[i] = sl * gl
+          out_r[i] = in_r[i] + sl * gr
+        }
+      }
+    } else {
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        let p = clamp_d(st.pan_buf[i], -1.0, 1.0)
+        let x = if p <= 0.0 { p + 1.0 } else { p }
+        let gl = @math.cos(x * half_pi)
+        let gr = @math.sin(x * half_pi)
+        let sl = in_l[i]
+        let sr = in_r[i]
+        if p <= 0.0 {
+          out_l[i] = sl + sr * gl
+          out_r[i] = sr * gr
+        } else {
+          out_l[i] = sl * gl
+          out_r[i] = sr + sl * gr
+        }
       }
     }
   }
@@ -552,6 +797,106 @@ fn AudioGraph::process_panner_3d(
   let out_r = node.out_buf[1]
   let half_pi = 0.5 * @math.PI
   let is_mono = mixed.length() <= 1
+  let all_const = is_block_constant(st.px_buf) &&
+    is_block_constant(st.py_buf) &&
+    is_block_constant(st.pz_buf) &&
+    is_block_constant(st.ox_buf) &&
+    is_block_constant(st.oy_buf) &&
+    is_block_constant(st.oz_buf) &&
+    is_block_constant(st.lx_buf) &&
+    is_block_constant(st.ly_buf) &&
+    is_block_constant(st.lz_buf) &&
+    is_block_constant(st.fx_buf) &&
+    is_block_constant(st.fy_buf) &&
+    is_block_constant(st.fz_buf) &&
+    is_block_constant(st.ux_buf) &&
+    is_block_constant(st.uy_buf) &&
+    is_block_constant(st.uz_buf)
+  if all_const {
+    let dx = st.px_buf[0] - st.lx_buf[0]
+    let dy = st.py_buf[0] - st.ly_buf[0]
+    let dz = st.pz_buf[0] - st.lz_buf[0]
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt()
+    let dist_gain = compute_distance_gain(
+      st.distance_model,
+      dist,
+      st.ref_distance,
+      st.max_distance,
+      st.rolloff_factor,
+    )
+    let cone_gain = compute_cone_gain(
+      st,
+      st.ox_buf[0],
+      st.oy_buf[0],
+      st.oz_buf[0],
+      -dx,
+      -dy,
+      -dz,
+    )
+    let total_gain = dist_gain * cone_gain
+    let fx = st.fx_buf[0]
+    let fy = st.fy_buf[0]
+    let fz = st.fz_buf[0]
+    let ux = st.ux_buf[0]
+    let uy = st.uy_buf[0]
+    let uz = st.uz_buf[0]
+    let rx = fy * uz - fz * uy
+    let ry = fz * ux - fx * uz
+    let rz = fx * uy - fy * ux
+    let rlen = (rx * rx + ry * ry + rz * rz).sqrt()
+    let flen = (fx * fx + fy * fy + fz * fz).sqrt()
+    let mut pan = 0.0
+    if dist > 1.0e-12 && rlen > 1.0e-12 && flen > 1.0e-12 {
+      let proj_r = (dx * rx + dy * ry + dz * rz) / rlen
+      let proj_f = (dx * fx + dy * fy + dz * fz) / flen
+      let az = @math.atan2(proj_r, proj_f)
+      let folded = if az > half_pi {
+        @math.PI - az
+      } else if az < -half_pi {
+        -@math.PI - az
+      } else {
+        az
+      }
+      pan = clamp_d(folded / half_pi, -1.0, 1.0)
+    }
+    if is_mono {
+      let x = (pan + 1.0) * 0.5
+      let gl = @math.cos(x * half_pi) * total_gain
+      let gr = @math.sin(x * half_pi) * total_gain
+      let in_m = mixed[0]
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        let s = in_m[i]
+        out_l[i] = s * gl
+        out_r[i] = s * gr
+      }
+    } else {
+      let x = if pan <= 0.0 { pan + 1.0 } else { pan }
+      let gl = @math.cos(x * half_pi)
+      let gr = @math.sin(x * half_pi)
+      let in_l = mixed[0]
+      let in_r = mixed[1]
+      if pan <= 0.0 {
+        let gl_t = gl * total_gain
+        let gr_t = gr * total_gain
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          let sl = in_l[i] * total_gain
+          let sr = in_r[i]
+          out_l[i] = sl + sr * gl_t
+          out_r[i] = sr * gr_t
+        }
+      } else {
+        let gl_t = gl * total_gain
+        let gr_t = gr * total_gain
+        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+          let sl = in_l[i]
+          let sr = in_r[i] * total_gain
+          out_l[i] = sl * gl_t
+          out_r[i] = sr + sl * gr_t
+        }
+      }
+    }
+    return
+  }
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
     let dx = st.px_buf[i] - st.lx_buf[i]
     let dy = st.py_buf[i] - st.ly_buf[i]
@@ -665,42 +1010,109 @@ fn AudioGraph::process_compressor(
   let sr = self.sample_rate
   let mut env = st.env_db
   let mut last_red = 0.0
-  for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-    let mut peak = 0.0
-    for c = 0; c < ch; c = c + 1 {
-      let a = mixed[c][i].abs()
-      if a > peak {
-        peak = a
+  let db_per_ln = 8.685889638065035
+  let ln_per_db = 0.11512925464970229
+  let params_const = is_block_constant(st.threshold_buf) &&
+    is_block_constant(st.knee_buf) &&
+    is_block_constant(st.ratio_buf) &&
+    is_block_constant(st.attack_buf) &&
+    is_block_constant(st.release_buf)
+  if params_const {
+    let thresh = st.threshold_buf[0]
+    let knee = st.knee_buf[0]
+    let ratio = if st.ratio_buf[0] > 1.0 { st.ratio_buf[0] } else { 1.0 }
+    let atk = if st.attack_buf[0] > 0.0005 { st.attack_buf[0] } else { 0.0005 }
+    let rel = if st.release_buf[0] > 0.001 { st.release_buf[0] } else { 0.001 }
+    let alpha_a = @math.exp(-1.0 / (atk * sr))
+    let one_m_a = 1.0 - alpha_a
+    let alpha_r = @math.exp(-1.0 / (rel * sr))
+    let one_m_r = 1.0 - alpha_r
+    let half_knee = 0.5 * knee
+    let slope = 1.0 / ratio - 1.0
+    let inv_2knee = if knee > 0.0 { 1.0 / (2.0 * knee) } else { 0.0 }
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      let mut peak = 0.0
+      for c = 0; c < ch; c = c + 1 {
+        let a = mixed[c][i].abs()
+        if a > peak {
+          peak = a
+        }
+      }
+      let in_db = if peak > 1.0e-12 {
+        db_per_ln * @math.ln(peak)
+      } else {
+        -120.0
+      }
+      if in_db > env {
+        env = alpha_a * env + one_m_a * in_db
+      } else {
+        env = alpha_r * env + one_m_r * in_db
+      }
+      let over = env - thresh
+      let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
+        let x = over + half_knee
+        slope * (x * x) * inv_2knee
+      } else if over >= half_knee {
+        slope * over
+      } else {
+        0.0
+      }
+      last_red = gr_db
+      let gain = if gr_db == 0.0 { 1.0 } else { @math.exp(gr_db * ln_per_db) }
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = mixed[c][i] * gain
       }
     }
-    let in_db = if peak > 1.0e-12 { 20.0 * @math.log10(peak) } else { -120.0 }
-    let thresh = st.threshold_buf[i]
-    let knee = st.knee_buf[i]
-    let ratio = if st.ratio_buf[i] > 1.0 { st.ratio_buf[i] } else { 1.0 }
-    let atk = if st.attack_buf[i] > 0.0005 { st.attack_buf[i] } else { 0.0005 }
-    let rel = if st.release_buf[i] > 0.001 { st.release_buf[i] } else { 0.001 }
-    let alpha_a = @math.exp(-1.0 / (atk * sr))
-    let alpha_r = @math.exp(-1.0 / (rel * sr))
-    if in_db > env {
-      env = alpha_a * env + (1.0 - alpha_a) * in_db
-    } else {
-      env = alpha_r * env + (1.0 - alpha_r) * in_db
-    }
-    let over = env - thresh
-    let half_knee = 0.5 * knee
-    let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
-      let x = over + half_knee
-      let slope = 1.0 / ratio - 1.0
-      slope * (x * x) / (2.0 * knee)
-    } else if over >= half_knee {
-      (1.0 / ratio - 1.0) * over
-    } else {
-      0.0
-    }
-    last_red = gr_db
-    let gain = @math.pow(10.0, gr_db / 20.0)
-    for c = 0; c < ch; c = c + 1 {
-      node.out_buf[c][i] = mixed[c][i] * gain
+  } else {
+    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+      let mut peak = 0.0
+      for c = 0; c < ch; c = c + 1 {
+        let a = mixed[c][i].abs()
+        if a > peak {
+          peak = a
+        }
+      }
+      let in_db = if peak > 1.0e-12 {
+        db_per_ln * @math.ln(peak)
+      } else {
+        -120.0
+      }
+      let thresh = st.threshold_buf[i]
+      let knee = st.knee_buf[i]
+      let ratio = if st.ratio_buf[i] > 1.0 { st.ratio_buf[i] } else { 1.0 }
+      let atk = if st.attack_buf[i] > 0.0005 {
+        st.attack_buf[i]
+      } else {
+        0.0005
+      }
+      let rel = if st.release_buf[i] > 0.001 {
+        st.release_buf[i]
+      } else {
+        0.001
+      }
+      let alpha_a = @math.exp(-1.0 / (atk * sr))
+      let alpha_r = @math.exp(-1.0 / (rel * sr))
+      if in_db > env {
+        env = alpha_a * env + (1.0 - alpha_a) * in_db
+      } else {
+        env = alpha_r * env + (1.0 - alpha_r) * in_db
+      }
+      let over = env - thresh
+      let half_knee = 0.5 * knee
+      let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
+        let x = over + half_knee
+        let slope = 1.0 / ratio - 1.0
+        slope * (x * x) / (2.0 * knee)
+      } else if over >= half_knee {
+        (1.0 / ratio - 1.0) * over
+      } else {
+        0.0
+      }
+      last_red = gr_db
+      let gain = if gr_db == 0.0 { 1.0 } else { @math.exp(gr_db * ln_per_db) }
+      for c = 0; c < ch; c = c + 1 {
+        node.out_buf[c][i] = mixed[c][i] * gain
+      }
     }
   }
   st.env_db = env

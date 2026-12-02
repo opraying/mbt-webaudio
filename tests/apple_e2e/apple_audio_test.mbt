@@ -7,7 +7,7 @@
 ///    and verifies hardware-rendered frames (`frames_rendered() > 0UL`).
 
 ///|
-test "Apple CoreAudio AudioUnit runs 14/14 W3C conformance, offline RMS, and live hardware playback" {
+test "Apple CoreAudio AudioUnit runs 15/15 W3C conformance, offline RMS, and live hardware playback" {
   let summary = @conf.run_conformance_blocking(fn() {
     @apple.AppleAudioBackend::new(offline=true).as_backend()
   })
@@ -15,7 +15,7 @@ test "Apple CoreAudio AudioUnit runs 14/14 W3C conformance, offline RMS, and liv
   if !summary.is_ok() {
     fail("Apple conformance failed: " + summary.to_json_string())
   }
-  assert_eq(summary.passed, 14)
+  assert_eq(summary.passed, 15)
   assert_eq(summary.failed, 0)
 
   // Deterministic AudioToolbox offline render RMS proof

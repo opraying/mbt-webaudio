@@ -31,7 +31,7 @@ pub struct LinuxAudioDriver {
   // private fields
 }
 pub fn LinuxAudioDriver::last_stream(Self) -> LinuxAudioStream?
-pub fn LinuxAudioDriver::new(allow_null_fallback? : Bool) -> Self
+pub fn LinuxAudioDriver::new(allow_null_fallback? : Bool, app_name? : String) -> Self
 pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver
 
 pub struct LinuxAudioStream {

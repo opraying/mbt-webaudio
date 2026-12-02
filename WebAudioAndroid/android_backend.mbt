@@ -223,6 +223,20 @@ pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream with fn push_f
 }
 
 ///|
+pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream with fn push_f32_samples(
+  self,
+  samples,
+  frame_count,
+) {
+  if frame_count <= 0 {
+    return 0
+  }
+  self.inner.push_f32_samples(samples, frame_count~) catch {
+    _ => 0
+  }
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream with fn available_write_frames(
   self,
 ) {

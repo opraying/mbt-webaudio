@@ -11,7 +11,7 @@
 
 name = "opraying/webaudio"
 
-version = "0.2.0"
+version = "0.3.0"
 
 repository = "https://github.com/opraying/mbt-webaudio"
 
@@ -19,7 +19,16 @@ readme = "README.md"
 
 license = "Apache-2.0"
 
-keywords = [ "webaudio", "audio", "dsp", "pcm", "wav", "synth", "w3c", "moonbit" ]
+keywords = [
+  "webaudio",
+  "audio",
+  "dsp",
+  "pcm",
+  "wav",
+  "synth",
+  "w3c",
+  "moonbit",
+]
 
 preferred_target = "native"
 

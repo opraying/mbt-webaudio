@@ -233,11 +233,15 @@ pub struct AudioDestinationNode {
 pub fn AudioDestinationNode::channel_count(Self) -> Int32
 pub fn AudioDestinationNode::max_channel_count(Self) -> Int32
 pub fn AudioDestinationNode::node_id(Self) -> Int32
+pub fn AudioDestinationNode::set_channel_count(Self, Int32) -> Unit raise AudioError
 pub impl AudioNode for AudioDestinationNode
 
 pub struct AudioGraph {
   // private fields
 }
+pub fn[N : AudioNode] AudioGraph::channel_count(Self, N) -> Int32
+pub fn[N : AudioNode] AudioGraph::channel_count_mode(Self, N) -> ChannelCountMode
+pub fn[N : AudioNode] AudioGraph::channel_interpretation(Self, N) -> ChannelInterpretation
 pub fn AudioGraph::channels(Self) -> Int32
 pub fn AudioGraph::close(Self) -> Unit
 pub fn[S : AudioNode, D : AudioNode] AudioGraph::connect(Self, S, D, output? : Int32, input? : Int32) -> Unit
@@ -274,8 +278,8 @@ pub fn AudioGraph::render_quantum_planar(Self) -> Array[FixedArray[Float]]
 pub fn AudioGraph::resume_ctx(Self) -> Unit raise AudioError
 pub fn AudioGraph::sample_rate(Self) -> Double
 pub fn[N : AudioNode] AudioGraph::set_channel_count(Self, N, Int32) -> Unit raise AudioError
-pub fn[N : AudioNode] AudioGraph::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit
-pub fn[N : AudioNode] AudioGraph::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit
+pub fn[N : AudioNode] AudioGraph::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit raise AudioError
+pub fn[N : AudioNode] AudioGraph::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit raise AudioError
 pub fn AudioGraph::state(Self) -> AudioContextState
 pub fn AudioGraph::suspend_ctx(Self) -> Unit raise AudioError
 pub impl AudioBackend for AudioGraph
@@ -399,6 +403,7 @@ pub fn AudioSessionRegistry::new() -> Self
 pub fn AudioSessionRegistry::param_get_value(Self, Int32, Int32, String) -> Double
 pub fn AudioSessionRegistry::param_schedule(Self, Int32, Int32, String, Int32, Double, Double, Double, BytesView) -> Int32
 pub fn AudioSessionRegistry::pump_interleaved_f32_le(Self, Int32, Int32) -> Bytes
+pub fn AudioSessionRegistry::pump_quantum_f32(Self, Int32, FixedArray[Float]) -> Int32
 pub fn AudioSessionRegistry::render_offline_f32_le(Self, Int32, Int32) -> Bytes
 pub fn AudioSessionRegistry::set_buffer_channel_f32_le(Self, Int32, Int32, Int32, BytesView) -> Int32
 pub fn AudioSessionRegistry::set_node_prop_num(Self, Int32, Int32, String, Double) -> Int32
@@ -436,6 +441,9 @@ pub struct BaseAudioContext {
   // private fields
 }
 pub fn BaseAudioContext::backend_name(Self) -> String
+pub fn[N : AudioNode] BaseAudioContext::channel_count(Self, N) -> Int32
+pub fn[N : AudioNode] BaseAudioContext::channel_count_mode(Self, N) -> ChannelCountMode
+pub fn[N : AudioNode] BaseAudioContext::channel_interpretation(Self, N) -> ChannelInterpretation
 pub fn BaseAudioContext::channels(Self) -> Int32
 pub fn BaseAudioContext::create_analyser(Self) -> AnalyserNode
 pub fn BaseAudioContext::create_biquad_filter(Self) -> BiquadFilterNode
@@ -461,8 +469,8 @@ pub fn BaseAudioContext::destination(Self) -> AudioDestinationNode
 pub fn BaseAudioContext::listener(Self) -> AudioListener
 pub fn BaseAudioContext::sample_rate(Self) -> Double
 pub fn[N : AudioNode] BaseAudioContext::set_channel_count(Self, N, Int32) -> Unit raise AudioError
-pub fn[N : AudioNode] BaseAudioContext::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit
-pub fn[N : AudioNode] BaseAudioContext::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit
+pub fn[N : AudioNode] BaseAudioContext::set_channel_count_mode(Self, N, ChannelCountMode) -> Unit raise AudioError
+pub fn[N : AudioNode] BaseAudioContext::set_channel_interpretation(Self, N, ChannelInterpretation) -> Unit raise AudioError
 pub fn BaseAudioContext::state(Self) -> AudioContextState
 
 pub struct BiquadFilterNode {
@@ -896,8 +904,10 @@ pub(open) trait AudioBackend {
   fn disconnect_param(Self, Int32, Int32, Int32, Int32) -> Unit
   fn node_channel_count(Self, Int32, Int32) -> Int32
   fn node_set_channel_count(Self, Int32, Int32, Int32) -> Unit raise AudioError
-  fn node_set_channel_count_mode(Self, Int32, Int32, ChannelCountMode) -> Unit
-  fn node_set_channel_interpretation(Self, Int32, Int32, ChannelInterpretation) -> Unit
+  fn node_channel_count_mode(Self, Int32, Int32) -> ChannelCountMode
+  fn node_set_channel_count_mode(Self, Int32, Int32, ChannelCountMode) -> Unit raise AudioError
+  fn node_channel_interpretation(Self, Int32, Int32) -> ChannelInterpretation
+  fn node_set_channel_interpretation(Self, Int32, Int32, ChannelInterpretation) -> Unit raise AudioError
   fn node_param_id(Self, Int32, Int32, String) -> Int32
   fn listener_param_id(Self, Int32, String) -> Int32
   fn param_get_value(Self, Int32, Int32) -> Double
@@ -969,6 +979,7 @@ pub(open) trait AudioOutputStreamHandle {
   fn resume_(Self) -> Unit raise AudioError
   fn close(Self) -> Unit
   fn push_f32_bytes(Self, BytesView) -> Int32
+  fn push_f32_samples(Self, FixedArray[Float], Int32) -> Int32
   fn available_write_frames(Self) -> Int32
   fn current_time_seconds(Self) -> Double
   fn output_latency_seconds(Self) -> Double

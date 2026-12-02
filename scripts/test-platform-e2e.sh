@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Multi-platform real-hardware & real-browser W3C Web Audio 1.1 E2E runner for opraying/webaudio.
-# Executes the shared 14-suite zero-FFI conformance suite (`tests/conformance`)
+# Executes the shared 15-suite zero-FFI conformance suite (`tests/conformance`)
 # across real native audio drivers and real browser/WebView JS engines.
 set -euo pipefail
 
@@ -21,7 +21,7 @@ usage() {
 Usage: ./scripts/test-platform-e2e.sh [OPTIONS]
 
 Run real-hardware and real-browser end-to-end W3C Web Audio 1.1 conformance
-suites (14 suites + live audio hardware verification + JS/Software parity)
+suites (15 suites + live audio hardware verification + JS/Software parity)
 across native and JS targets.
 
 Options:
@@ -117,7 +117,7 @@ build_js_bundle() {
 
 run_macos() {
   build_js_bundle
-  echo "==> [macOS] Native CoreAudio (WebAudioApple) & WKWebView JS (14/14 + parity)"
+  echo "==> [macOS] Native CoreAudio (WebAudioApple) & WKWebView JS (15/15 + parity)"
   (
     cd "${REPO_ROOT}/tests/apple_e2e"
     export MBT_WEBAUDIO_JS_BUNDLE="${JS_BUNDLE}"
@@ -181,8 +181,8 @@ else:
   local out
   out="$(xcrun simctl spawn "${udid}" "${exe}" "apple_audio_test.mbt:0-1")"
   echo "${out}"
-  if ! printf '%s\n' "${out}" | grep -q '"ok":true.*"passed":14.*"failed":0'; then
-    echo "error: iOS Simulator E2E did not report 14/14 ok" >&2
+  if ! printf '%s\n' "${out}" | grep -q '"ok":true.*"passed":15.*"failed":0'; then
+    echo "error: iOS Simulator E2E did not report 15/15 ok" >&2
     exit 1
   fi
 }
@@ -374,11 +374,11 @@ try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
 
 console.log("win32-edge-js:", raw);
 const data = JSON.parse(raw);
-if (!(data.ok === true && data.overall_ok === true && data.parity_ok === true && data.backend === "webaudio-browser" && data.passed === 14 && data.failed === 0)) {
+if (!(data.ok === true && data.overall_ok === true && data.parity_ok === true && data.backend === "webaudio-browser" && data.passed === 15 && data.failed === 0)) {
   console.error("ERROR: Edge JS E2E failed:", raw);
   process.exit(1);
 }
-console.log("win32-edge-js: PASS (14/14 + parity)");
+console.log("win32-edge-js: PASS (15/15 + parity)");
 process.exit(0);
 JSEOF
 

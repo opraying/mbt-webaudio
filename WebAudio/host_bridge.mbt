@@ -11,6 +11,7 @@ priv struct RegistryCtxSlot {
   offline_frames : Int32
   buffers : Map[Int32, AudioBuffer]
   mut next_buf_id : Int32
+  mut pump_scratch : FixedArray[Float]
 }
 
 ///|
@@ -128,6 +129,10 @@ pub fn AudioSessionRegistry::create_context(
       offline_frames,
       buffers: Map([]),
       next_buf_id: 1,
+      pump_scratch: FixedArray::make(
+        RENDER_QUANTUM_FRAMES * ch,
+        Float::from_double(0.0),
+      ),
     })
     self.ok()
     id
@@ -876,9 +881,16 @@ pub fn AudioSessionRegistry::set_node_prop_str(
           return -1
         }
       }
-      AudioBackend::node_set_channel_count_mode(slot.graph, 0, node_id, mode)
-      self.ok()
-      0
+      try {
+        AudioBackend::node_set_channel_count_mode(slot.graph, 0, node_id, mode)
+        self.ok()
+        0
+      } catch {
+        e => {
+          self.fail("\{e}")
+          -1
+        }
+      }
     }
     "channelInterpretation" => {
       let interp = match val {
@@ -889,14 +901,21 @@ pub fn AudioSessionRegistry::set_node_prop_str(
           return -1
         }
       }
-      AudioBackend::node_set_channel_interpretation(
-        slot.graph,
-        0,
-        node_id,
-        interp,
-      )
-      self.ok()
-      0
+      try {
+        AudioBackend::node_set_channel_interpretation(
+          slot.graph,
+          0,
+          node_id,
+          interp,
+        )
+        self.ok()
+        0
+      } catch {
+        e => {
+          self.fail("\{e}")
+          -1
+        }
+      }
     }
     "oversample" => {
       let mode = match val {
@@ -1283,6 +1302,33 @@ pub fn AudioSessionRegistry::render_offline_f32_le(
 }
 
 ///|
+/// Pump one 128-frame render quantum directly into an interleaved float32 buffer (`dst`) with zero heap allocations.
+/// Returns `128` on success or `0` if the context is missing, not running, or `dst` is too small.
+pub fn AudioSessionRegistry::pump_quantum_f32(
+  self : AudioSessionRegistry,
+  ctx_id : Int32,
+  dst : FixedArray[Float],
+) -> Int32 {
+  let slot = match self.get_ctx(ctx_id) {
+    Some(s) => s
+    None => return 0
+  }
+  if slot.graph.state() != Running {
+    return 0
+  }
+  try {
+    let rendered = slot.graph.render_quantum_interleaved_f32(dst)
+    self.ok()
+    rendered
+  } catch {
+    e => {
+      self.fail("\{e}")
+      0
+    }
+  }
+}
+
+///|
 /// Pump `frames` interleaved float32 little-endian bytes from a live context.
 pub fn AudioSessionRegistry::pump_interleaved_f32_le(
   self : AudioSessionRegistry,
@@ -1298,9 +1344,19 @@ pub fn AudioSessionRegistry::pump_interleaved_f32_le(
     return Bytes::make(0, b'\x00')
   }
   try {
-    let interleaved = slot.graph.render_offline_interleaved(frames)
-    self.ok()
-    encode_f32_le_bytes(interleaved)
+    if frames == RENDER_QUANTUM_FRAMES {
+      let needed = RENDER_QUANTUM_FRAMES * slot.graph.channels()
+      if slot.pump_scratch.length() != needed {
+        slot.pump_scratch = FixedArray::make(needed, Float::from_double(0.0))
+      }
+      ignore(slot.graph.render_quantum_interleaved_f32(slot.pump_scratch))
+      self.ok()
+      encode_f32_le_bytes(slot.pump_scratch)
+    } else {
+      let interleaved = slot.graph.render_offline_interleaved(frames)
+      self.ok()
+      encode_f32_le_bytes(interleaved)
+    }
   } catch {
     e => {
       self.fail("\{e}")
@@ -1321,6 +1377,8 @@ pub struct AudioHost {
   priv driver : &AudioOutputDriver
   priv streams : Map[Int32, &AudioOutputStreamHandle]
   priv live_ctx_ids : Map[Int32, Bool]
+  priv mut pump_buf : FixedArray[Float]
+  priv pump_ids_scratch : Array[Int32]
 }
 
 ///|
@@ -1331,6 +1389,11 @@ pub fn AudioHost::new(driver : &AudioOutputDriver) -> AudioHost {
     driver,
     streams: Map([]),
     live_ctx_ids: Map([]),
+    pump_buf: FixedArray::make(
+      RENDER_QUANTUM_FRAMES * 2,
+      Float::from_double(0.0),
+    ),
+    pump_ids_scratch: [],
   }
 }
 
@@ -1340,7 +1403,17 @@ pub fn AudioHost::new_with_registry(
   driver : &AudioOutputDriver,
   registry : AudioSessionRegistry,
 ) -> AudioHost {
-  { registry, driver, streams: Map([]), live_ctx_ids: Map([]), }
+  {
+    registry,
+    driver,
+    streams: Map([]),
+    live_ctx_ids: Map([]),
+    pump_buf: FixedArray::make(
+      RENDER_QUANTUM_FRAMES * 2,
+      Float::from_double(0.0),
+    ),
+    pump_ids_scratch: [],
+  }
 }
 
 ///|
@@ -1819,24 +1892,26 @@ pub fn AudioHost::pump_running_streams(
   max_quanta_per_stream~ : Int32 = 8,
 ) -> Int32 {
   let mut total_frames = 0
-  let ids : Array[Int32] = []
-  self.streams.each(fn(k, _v) { ids.push(k) })
-  for ctx_id in ids {
+  self.pump_ids_scratch.clear()
+  self.streams.each(fn(k, _v) { self.pump_ids_scratch.push(k) })
+  for ctx_id in self.pump_ids_scratch {
     if self.registry.get_state(ctx_id) != 1 {
       continue
     }
     if self.streams.get(ctx_id) is Some(stream) {
+      let ch = self.registry.get_channels(ctx_id)
+      let needed = RENDER_QUANTUM_FRAMES * (if ch > 0 { ch } else { 2 })
+      if self.pump_buf.length() < needed {
+        self.pump_buf = FixedArray::make(needed, Float::from_double(0.0))
+      }
       let mut q = 0
       while q < max_quanta_per_stream &&
             stream.available_write_frames() >= RENDER_QUANTUM_FRAMES {
-        let pcm = self.registry.pump_interleaved_f32_le(
-          ctx_id,
-          RENDER_QUANTUM_FRAMES,
-        )
-        if pcm.length() == 0 {
+        let rendered = self.registry.pump_quantum_f32(ctx_id, self.pump_buf)
+        if rendered <= 0 {
           break
         }
-        let wrote = stream.push_f32_bytes(pcm[:])
+        let wrote = stream.push_f32_samples(self.pump_buf, rendered)
         if wrote <= 0 {
           break
         }

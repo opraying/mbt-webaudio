@@ -159,6 +159,13 @@ priv struct BiquadState {
   gain_buf : FixedArray[Double]
   mut z1 : FixedArray[Double]
   mut z2 : FixedArray[Double]
+  mut cached_valid : Bool
+  mut cached_type : BiquadFilterType
+  mut cached_f : Double
+  mut cached_d : Double
+  mut cached_q : Double
+  mut cached_g : Double
+  mut cached_coeffs : BiquadCoeffs
 }
 
 ///|
@@ -244,25 +251,39 @@ fn AudioGraph::process_biquad(
     })
   }
   let sr = self.sample_rate
-  let c0 = compute_biquad_coeffs(
-    st.filter_type,
-    sr,
-    st.freq_buf[0],
-    st.detune_buf[0],
-    st.q_buf[0],
-    st.gain_buf[0],
-  )
+  let f0 = st.freq_buf[0]
+  let d0 = st.detune_buf[0]
+  let q0 = st.q_buf[0]
+  let g0 = st.gain_buf[0]
   let mut static_block = true
   for i = 1; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-    if st.freq_buf[i] != st.freq_buf[0] ||
-      st.detune_buf[i] != st.detune_buf[0] ||
-      st.q_buf[i] != st.q_buf[0] ||
-      st.gain_buf[i] != st.gain_buf[0] {
+    if st.freq_buf[i] != f0 ||
+      st.detune_buf[i] != d0 ||
+      st.q_buf[i] != q0 ||
+      st.gain_buf[i] != g0 {
       static_block = false
       break
     }
   }
   if static_block {
+    let c0 = if st.cached_valid &&
+      st.cached_type == st.filter_type &&
+      st.cached_f == f0 &&
+      st.cached_d == d0 &&
+      st.cached_q == q0 &&
+      st.cached_g == g0 {
+      st.cached_coeffs
+    } else {
+      let computed = compute_biquad_coeffs(st.filter_type, sr, f0, d0, q0, g0)
+      st.cached_valid = true
+      st.cached_type = st.filter_type
+      st.cached_f = f0
+      st.cached_d = d0
+      st.cached_q = q0
+      st.cached_g = g0
+      st.cached_coeffs = computed
+      computed
+    }
     for c = 0; c < ch; c = c + 1 {
       let s = mixed[c]
       let d = node.out_buf[c]
