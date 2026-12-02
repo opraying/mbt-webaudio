@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-02)
+
+- `WebAudio`: Honor initial `param1`/`param2` values when finite in `AudioSessionRegistry::create_node` (`Gain`, `Oscillator`, `BiquadFilter`, `Delay`, `StereoPanner`, `Analyser`, `ConstantSource`) and start offline `AudioSessionRegistry` contexts in W3C `Suspended` (`0`) state transitioning to `Closed` (`2`) after `render_offline_f32_le`.
+
 ## 0.1.0 (2026-12-02)
 
 - Initial standalone release of `opraying/webaudio` (`native + js`).

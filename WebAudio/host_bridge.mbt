@@ -118,6 +118,9 @@ pub fn AudioSessionRegistry::create_context(
   let ch = if channels > 0 { channels } else { 2 }
   try {
     let graph = AudioGraph::new(sample_rate=sr, channels=ch)
+    if offline_frames > 0 {
+      graph.suspend_ctx()
+    }
     let id = self.next_ctx_id
     self.next_ctx_id += 1
     self.contexts.set(id, {
@@ -277,49 +280,96 @@ pub fn AudioSessionRegistry::create_node(
   ctx_id : Int32,
   kind : Int32,
   param1 : Double,
-  _param2 : Double,
+  param2 : Double,
   str1 : String,
 ) -> Int32 {
   let slot = match self.get_ctx(ctx_id) {
     Some(s) => s
     None => return -1
   }
+  let set_param = fn(nid : Int32, pname : String, v : Double) -> Unit {
+    if !v.is_nan() {
+      let pid = AudioBackend::node_param_id(slot.graph, 0, nid, pname)
+      if pid >= 0 {
+        AudioBackend::param_set_value(slot.graph, 0, pid, v)
+      }
+    }
+  }
   try {
     let id = match kind {
-      1 => AudioBackend::create_gain(slot.graph, 0)
+      1 => {
+        let nid = AudioBackend::create_gain(slot.graph, 0)
+        set_param(nid, "gain", param1)
+        nid
+      }
       2 => {
         let nid = AudioBackend::create_oscillator(slot.graph, 0)
         if str1.length() > 0 {
-          if parse_osc_type_str(str1) is Some(t) {
-            AudioBackend::osc_set_type(slot.graph, 0, nid, t)
+          match parse_osc_type_str(str1) {
+            Some(t) => AudioBackend::osc_set_type(slot.graph, 0, nid, t)
+            None => raise NotSupported("Unknown oscillator type: \{str1}")
           }
         }
+        set_param(nid, "frequency", param1)
+        set_param(nid, "detune", param2)
         nid
       }
       3 => {
         let nid = AudioBackend::create_biquad_filter(slot.graph, 0)
         if str1.length() > 0 {
-          if parse_biquad_type_str(str1) is Some(t) {
-            AudioBackend::biquad_set_type(slot.graph, 0, nid, t)
+          match parse_biquad_type_str(str1) {
+            Some(t) => AudioBackend::biquad_set_type(slot.graph, 0, nid, t)
+            None => raise NotSupported("Unknown biquad filter type: \{str1}")
           }
         }
+        set_param(nid, "frequency", param1)
+        set_param(nid, "Q", param2)
         nid
       }
       4 => {
-        let max_d = if param1 > 0.0 { param1 } else { 1.0 }
-        AudioBackend::create_delay(slot.graph, 0, max_d)
+        let max_d = if !param1.is_nan() && param1 > 0.0 { param1 } else { 1.0 }
+        let nid = AudioBackend::create_delay(slot.graph, 0, max_d)
+        set_param(nid, "delayTime", param2)
+        nid
       }
-      5 => AudioBackend::create_stereo_panner(slot.graph, 0)
+      5 => {
+        let nid = AudioBackend::create_stereo_panner(slot.graph, 0)
+        set_param(nid, "pan", param1)
+        nid
+      }
       6 => AudioBackend::create_dynamics_compressor(slot.graph, 0)
-      7 => AudioBackend::create_analyser(slot.graph, 0)
+      7 => {
+        let nid = AudioBackend::create_analyser(slot.graph, 0)
+        if !param1.is_nan() && param1 > 0.0 {
+          AudioBackend::analyser_set_fft_size(
+            slot.graph,
+            0,
+            nid,
+            param1.to_int(),
+          )
+        }
+        nid
+      }
       8 => AudioBackend::create_buffer_source(slot.graph, 0)
-      9 => AudioBackend::create_constant_source(slot.graph, 0)
+      9 => {
+        let nid = AudioBackend::create_constant_source(slot.graph, 0)
+        set_param(nid, "offset", param1)
+        nid
+      }
       10 => {
-        let n = if param1 >= 1.0 { param1.to_int() } else { 6 }
+        let n = if !param1.is_nan() && param1 >= 1.0 {
+          param1.to_int()
+        } else {
+          6
+        }
         AudioBackend::create_channel_splitter(slot.graph, 0, n)
       }
       11 => {
-        let n = if param1 >= 1.0 { param1.to_int() } else { 6 }
+        let n = if !param1.is_nan() && param1 >= 1.0 {
+          param1.to_int()
+        } else {
+          6
+        }
         AudioBackend::create_channel_merger(slot.graph, 0, n)
       }
       12 => AudioBackend::create_wave_shaper(slot.graph, 0)
@@ -1217,7 +1267,11 @@ pub fn AudioSessionRegistry::render_offline_f32_le(
   }
   let total = if frames > 0 { frames } else { slot.offline_frames }
   try {
+    if slot.graph.state() == Suspended {
+      slot.graph.resume_ctx()
+    }
     let interleaved = slot.graph.render_offline_interleaved(total)
+    slot.graph.close()
     self.ok()
     encode_f32_le_bytes(interleaved)
   } catch {

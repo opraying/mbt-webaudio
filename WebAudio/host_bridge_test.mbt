@@ -31,17 +31,21 @@ test "WebAudio: AudioHost and AudioSessionRegistry live and offline workflow" {
 
 ///|
 test "WebAudio: global bridge_* functions render offline audio" {
+  let nan = 0.0 / 0.0
   let ctx = @WebAudio.bridge_create_context(48000.0, 1, 512)
   assert_true(ctx > 0)
-  let cs = @WebAudio.bridge_create_node(ctx, 9, 0.0, 0.0, "")
-  assert_eq(
-    @WebAudio.bridge_param_schedule(ctx, cs, "offset", 0, 0.5, 0.0, 0.0, b""[:]),
-    0,
+  assert_eq(@WebAudio.bridge_get_state(ctx), 0)
+  let cs = @WebAudio.bridge_create_node(ctx, 9, 1.0, nan, "")
+  let gain = @WebAudio.bridge_create_node(ctx, 1, 0.5, nan, "")
+  assert_true(
+    (@WebAudio.bridge_param_get_value(ctx, gain, "gain") - 0.5).abs() < 1.0e-6,
   )
   let dest = @WebAudio.bridge_destination_node_id(ctx)
-  assert_eq(@WebAudio.bridge_connect_node(ctx, cs, dest, 0, 0), 0)
+  assert_eq(@WebAudio.bridge_connect_node(ctx, cs, gain, 0, 0), 0)
+  assert_eq(@WebAudio.bridge_connect_node(ctx, gain, dest, 0, 0), 0)
   assert_eq(@WebAudio.bridge_start_node(ctx, cs, 0.0, 0.0, -1.0), 0)
   let pcm = @WebAudio.bridge_render_offline_f32_le(ctx, 512)
   assert_eq(pcm.length(), 512 * 4)
+  assert_eq(@WebAudio.bridge_get_state(ctx), 2)
   assert_eq(@WebAudio.bridge_destroy_context(ctx), 0)
 }

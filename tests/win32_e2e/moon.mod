@@ -7,6 +7,6 @@ preferred_target = "native"
 supported_targets = "native"
 
 import {
-  "opraying/webaudio@0.1.0",
+  "opraying/webaudio@0.1.1",
   "opraying/webaudio_conformance@0.1.0",
 }
