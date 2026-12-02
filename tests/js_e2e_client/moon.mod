@@ -7,7 +7,7 @@ preferred_target = "js"
 supported_targets = "js"
 
 import {
-  "opraying/webaudio@0.1.1",
+  "opraying/webaudio@0.2.0",
   "opraying/webaudio_conformance@0.1.0",
   "opraying/js@0.2.0",
 }

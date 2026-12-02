@@ -1,6 +1,8 @@
 import {
   "opraying/webaudio/WebAudio",
   "opraying/js/WebAudio" @JsAudio,
+  "opraying/js/ArrayBuffer" @ArrayBuffer,
+  "opraying/js/JsRuntime" @JsRuntime,
 }
 
 supported_targets = "js"

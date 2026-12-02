@@ -1,6 +1,7 @@
 import {
   "opraying/webaudio/WebAudio",
-  "opraying/webaudio/WebAudioNative" @native,
+  "opraying/webaudio/WebAudioWin32" @win32,
+  "opraying/win32/Win32Runtime",
   "opraying/webaudio_conformance" @conf,
 }
 

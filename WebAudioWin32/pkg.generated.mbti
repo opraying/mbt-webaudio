@@ -1,0 +1,57 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioWin32"
+
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+// Values
+pub fn default_audio_context(sample_rate? : Double, channels? : Int32, mock? : Bool) -> @WebAudio.AudioContext raise @WebAudio.AudioError
+
+pub fn is_supported() -> Bool
+
+// Errors
+
+// Types and methods
+pub struct Win32AudioBackend {
+  // private fields
+}
+pub fn Win32AudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn Win32AudioBackend::driver(Self) -> Win32AudioDriver
+pub fn Win32AudioBackend::hardware_backend_name(Self) -> String
+pub fn Win32AudioBackend::last_stream(Self) -> Win32AudioStream?
+pub fn Win32AudioBackend::new(mock? : Bool) -> Self
+pub fn Win32AudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct Win32AudioDriver {
+  // private fields
+}
+pub fn Win32AudioDriver::last_stream(Self) -> Win32AudioStream?
+pub fn Win32AudioDriver::new(mock? : Bool) -> Self
+pub impl @WebAudio.AudioOutputDriver for Win32AudioDriver
+
+pub struct Win32AudioStream {
+  // private fields
+}
+pub fn Win32AudioStream::available_write_frames(Self) -> Int32
+pub fn Win32AudioStream::backend_name(Self) -> String
+pub fn Win32AudioStream::channels(Self) -> Int32
+pub fn Win32AudioStream::close(Self) -> Unit
+pub fn Win32AudioStream::current_time_seconds(Self) -> Double
+pub fn Win32AudioStream::drain_mock_f32_bytes(Self, Int32) -> Bytes
+pub fn Win32AudioStream::frames_played(Self) -> UInt64
+pub fn Win32AudioStream::frames_written(Self) -> UInt64
+pub fn Win32AudioStream::is_mock(Self) -> Bool
+pub fn Win32AudioStream::open(sample_rate? : Double, channels? : Int32, buffer_ms? : Int32, ring_frames? : Int32) -> Self raise @WebAudio.AudioError
+pub fn Win32AudioStream::open_mock(sample_rate? : Double, channels? : Int32, ring_frames? : Int32) -> Self raise @WebAudio.AudioError
+pub fn Win32AudioStream::output_latency_seconds(Self) -> Double
+pub fn Win32AudioStream::push_f32_array(Self, ArrayView[Float]) -> Int32 raise @WebAudio.AudioError
+pub fn Win32AudioStream::resume_(Self) -> Unit raise @WebAudio.AudioError
+pub fn Win32AudioStream::sample_rate(Self) -> Double
+pub fn Win32AudioStream::start(Self) -> Unit raise @WebAudio.AudioError
+pub fn Win32AudioStream::suspend(Self) -> Unit raise @WebAudio.AudioError
+pub impl @WebAudio.AudioOutputStreamHandle for Win32AudioStream
+
+// Type aliases
+
+// Traits

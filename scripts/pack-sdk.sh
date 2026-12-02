@@ -110,9 +110,14 @@ echo "wrote ${TARBALL}"
 
 if [[ "${DO_CHECK}" -eq 1 ]]; then
   echo "==> moon check in staged SDK (native + js)"
+  NATIVE_MBT="macos"
+  case "$(uname -s)" in
+    Linux) NATIVE_MBT="linux" ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) NATIVE_MBT="windows" ;;
+  esac
   (
     cd "${STAGE}"
-    moon check --deny-warn --target native
-    moon check --deny-warn --target js
+    MBT_TARGET="${MBT_TARGET:-${NATIVE_MBT}}" moon check --deny-warn --target native
+    MBT_TARGET="js" moon check --deny-warn --target js
   )
 fi

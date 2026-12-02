@@ -1,5 +1,7 @@
 import {
   "opraying/webaudio/WebAudio",
+  "opraying/objc2/AudioToolbox",
+  "opraying/objc2/Objc2Runtime",
 }
 
 import {
@@ -7,7 +9,3 @@ import {
 } for "test"
 
 supported_targets = "native"
-
-options(
-  "native-stub": [ "pcm_native.c" ],
-)

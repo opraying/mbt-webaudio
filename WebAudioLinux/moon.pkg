@@ -1,0 +1,10 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/linux/Audio" @LinuxAudio,
+}
+
+import {
+  "moonbitlang/core/math",
+} for "test"
+
+supported_targets = "native"

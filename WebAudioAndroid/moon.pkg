@@ -1,0 +1,7 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/jni/AndroidMedia",
+  "opraying/jni/JniRuntime",
+}
+
+supported_targets = "native"

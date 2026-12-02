@@ -1,0 +1,56 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioAndroid"
+
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+// Values
+pub fn default_audio_context(sample_rate? : Double, channels? : Int32, low_latency? : Bool) -> @WebAudio.AudioContext raise @WebAudio.AudioError
+
+pub fn is_supported() -> Bool
+
+// Errors
+
+// Types and methods
+pub struct AndroidAudioBackend {
+  // private fields
+}
+pub fn AndroidAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn AndroidAudioBackend::driver(Self) -> AndroidAudioDriver
+pub fn AndroidAudioBackend::hardware_backend_name(Self) -> String
+pub fn AndroidAudioBackend::last_stream(Self) -> AndroidAudioStream?
+pub fn AndroidAudioBackend::new(low_latency? : Bool) -> Self
+pub fn AndroidAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct AndroidAudioDriver {
+  // private fields
+}
+pub fn AndroidAudioDriver::last_stream(Self) -> AndroidAudioStream?
+pub fn AndroidAudioDriver::new(low_latency? : Bool) -> Self
+pub impl @WebAudio.AudioOutputDriver for AndroidAudioDriver
+
+pub struct AndroidAudioStream {
+  // private fields
+}
+pub fn AndroidAudioStream::available_write_frames(Self) -> Int32
+pub fn AndroidAudioStream::backend_name(Self) -> String
+pub fn AndroidAudioStream::buffered_frames(Self) -> Int32
+pub fn AndroidAudioStream::channels(Self) -> Int32
+pub fn AndroidAudioStream::close(Self) -> Unit
+pub fn AndroidAudioStream::current_time_seconds(Self) -> Double
+pub fn AndroidAudioStream::flush(Self) -> Unit raise @WebAudio.AudioError
+pub fn AndroidAudioStream::frames_rendered(Self) -> Int64
+pub fn AndroidAudioStream::open(sample_rate? : Double, channels? : Int32, ring_capacity_frames? : Int32, low_latency? : Bool) -> Self raise @WebAudio.AudioError
+pub fn AndroidAudioStream::output_latency_seconds(Self) -> Double
+pub fn AndroidAudioStream::push_f32_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32 raise @WebAudio.AudioError
+pub fn AndroidAudioStream::resume_(Self) -> Unit raise @WebAudio.AudioError
+pub fn AndroidAudioStream::sample_rate(Self) -> Double
+pub fn AndroidAudioStream::start(Self) -> Unit raise @WebAudio.AudioError
+pub fn AndroidAudioStream::suspend(Self) -> Unit raise @WebAudio.AudioError
+pub fn AndroidAudioStream::xrun_count(Self) -> Int32
+pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream
+
+// Type aliases
+
+// Traits

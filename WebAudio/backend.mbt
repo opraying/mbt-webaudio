@@ -2,7 +2,8 @@
 /// - **Overlay**: higher-order
 ///
 /// Object-safe W3C Web Audio 1.1 `AudioBackend` trait unifying pure-MoonBit DSP
-/// (`AudioGraph`, `SoftwareAudioBackend`), native hardware (`WebAudioNative`),
+/// (`AudioGraph`, `SoftwareAudioBackend`), platform hardware drivers
+/// (`WebAudioApple`, `WebAudioLinux`, `WebAudioWin32`, `WebAudioAndroid`),
 /// and browser Web Audio (`WebAudioBrowser`).
 
 ///|

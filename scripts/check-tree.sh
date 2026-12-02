@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verify repository tree invariants for opraying/webaudio:
 #   (a) Every @Pkg. reference in non-test *.mbt has a matching moon.pkg import.
-#   (b) Zero raw `extern` declarations in zero-FFI native+js packages.
+#   (b) Zero custom FFI: 0 .c/.h/.m/.mm files, 0 prebuild.mbtx, and 0 `extern "C"` /
+#       `extern "js"` declarations in all non-test *.mbt files.
 #   (c) Zero stray .ts/.js/.mts/.cjs sources tracked/unignored in the repo (outside scripts/).
 #   (d) Consumer neutrality: zero consumer-specific internal names in .mbt sources.
 set -euo pipefail
@@ -16,6 +17,18 @@ import sys
 
 root = os.path.abspath(".")
 errors = []
+
+SKIP_SEGS = {"_build", "_cache", "_release", ".mooncakes", "node_modules", "vendor", ".git"}
+
+if os.path.exists(os.path.join(root, "prebuild.mbtx")):
+    errors.append("prebuild.mbtx: custom prebuild hook forbidden (zero-FFI pure-MoonBit module)")
+
+for ext in ("*.c", "*.h", "*.m", "*.mm"):
+    for path in sorted(glob.glob(f"**/{ext}", recursive=True)):
+        parts = set(path.split(os.sep))
+        if parts & SKIP_SEGS:
+            continue
+        errors.append(f"{path}: C/ObjC source file forbidden in opraying/webaudio (use opraying/* platform bindings)")
 
 def parse_moon_pkg_non_test_imports(pkg_file):
     aliases = set()
@@ -43,14 +56,13 @@ def parse_moon_pkg_non_test_imports(pkg_file):
 
 pkg_files = sorted(
     p for p in glob.glob("**/moon.pkg", recursive=True)
-    if not any(seg in p.split(os.sep) for seg in ("_build", "_cache", "_release", ".mooncakes", "node_modules", "vendor", "tests"))
+    if not (set(p.split(os.sep)) & (SKIP_SEGS | {"tests"}))
 )
 
 mbt_count = 0
 for pkg_file in pkg_files:
     pkg_dir = os.path.dirname(pkg_file)
-    aliases, pkg_text = parse_moon_pkg_non_test_imports(pkg_file)
-    is_pure_dual = 'supported_targets = "native+js"' in pkg_text
+    aliases, _pkg_text = parse_moon_pkg_non_test_imports(pkg_file)
     for mbt in sorted(glob.glob(os.path.join(pkg_dir, "*.mbt"))):
         base = os.path.basename(mbt)
         if base.endswith("_test.mbt") or base.endswith("_wbtest.mbt"):
@@ -61,8 +73,8 @@ for pkg_file in pkg_files:
             errors.append(f"{mbt}: consumer-specific internal name forbidden in opraying/webaudio")
         for raw_line in src.splitlines():
             line = raw_line.split("//", 1)[0]
-            if is_pure_dual and re.search(r'\bextern\s+"', line):
-                errors.append(f"{mbt}: raw extern declaration forbidden in pure native+js package")
+            if re.search(r'\bextern\s+"(?:C|js)"', line):
+                errors.append(f"{mbt}: raw extern FFI declaration forbidden in pure-MoonBit opraying/webaudio")
             for m in re.finditer(r'(?<![A-Za-z0-9_])@([A-Za-z_][A-Za-z0-9_]*)\.', line):
                 alias = m.group(1)
                 if alias not in aliases and alias not in ("builtin", "json", "debug", "string"):
@@ -83,5 +95,5 @@ if errors:
         print(f"FAIL: {e}", file=sys.stderr)
     sys.exit(1)
 
-print(f"check-tree: ok ({mbt_count} non-test .mbt files across {len(pkg_files)} packages, 0 FFI leaks, 0 stray TS/JS files)")
+print(f"check-tree: ok ({mbt_count} non-test .mbt files across {len(pkg_files)} packages, 0 C/ObjC files, 0 extern FFI, 0 stray TS/JS files)")
 PY

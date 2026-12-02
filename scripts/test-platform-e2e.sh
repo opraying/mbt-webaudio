@@ -21,20 +21,22 @@ usage() {
 Usage: ./scripts/test-platform-e2e.sh [OPTIONS]
 
 Run real-hardware and real-browser end-to-end W3C Web Audio 1.1 conformance
-suites (14 suites + live audio monitor tap + JS/Software differential parity)
+suites (14 suites + live audio hardware verification + JS/Software parity)
 across native and JS targets.
 
 Options:
-  --macos          Build JS E2E bundle and run macOS CoreAudio AudioUnit +
-                   WebKit WKWebView (--target js BrowserAudioBackend)
+  --macos          Build JS E2E bundle and run macOS CoreAudio (`WebAudioApple`) +
+                   WebKit WKWebView (--target js `WebAudioBrowser`)
   --ios-sim        Cross-compile for ios-aarch64-simulator and run inside booted
-                   iOS Simulator via `xcrun simctl spawn` (RemoteIO + monitor tap)
+                   iOS Simulator via `xcrun simctl spawn` (RemoteIO)
   --linux-docker   Build/run Ubuntu 24.04 Docker container with live PulseAudio
-                   daemon (`module-null-sink`) and lazy-dlopen `libpulse-simple.so.0`
-  --windows        Run Windows MSVC native and Microsoft Edge (--target js)
+                   daemon (`module-null-sink`) and `WebAudioLinux` (`opraying/linux/Audio`)
+  --windows-cross  Cross-compile & link Windows PE32+ x86_64 binary (`WebAudioWin32`)
+                   using `mbt-win32/scripts/win32-cc`
+  --windows        Run Windows MSVC native (`WebAudioWin32`) and Microsoft Edge (--target js)
                    via SSH (`WEBAUDIO_WIN_SSH`)
-  --android        Cross-compile & link android-aarch64 ELF binary via Android NDK
-                   (and execute via `adb` if a device/emulator is online)
+  --android        Cross-compile & link android-aarch64 ELF binary (`WebAudioAndroid`)
+                   via `mbt-jni/scripts/android-cc` (and execute via `adb` if online)
   --all            Run every available target on this host
   -h, --help       Show this help and exit 0
 
@@ -52,6 +54,7 @@ RUN_MACOS=0
 RUN_IOS_SIM=0
 RUN_LINUX=0
 RUN_WINDOWS=0
+RUN_WINDOWS_CROSS=0
 RUN_ANDROID=0
 RUN_ALL=0
 
@@ -66,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --ios-sim) RUN_IOS_SIM=1 ;;
     --linux-docker) RUN_LINUX=1 ;;
     --windows) RUN_WINDOWS=1 ;;
+    --windows-cross) RUN_WINDOWS_CROSS=1 ;;
     --android) RUN_ANDROID=1 ;;
     --all) RUN_ALL=1 ;;
     -h|--help)
@@ -89,6 +93,9 @@ if [[ "${RUN_ALL}" -eq 1 ]]; then
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     RUN_LINUX=1
   fi
+  if [[ -x "${GITHUB_ROOT}/mbt-win32/scripts/win32-cc/cc" ]]; then
+    RUN_WINDOWS_CROSS=1
+  fi
   if [[ -n "${WEBAUDIO_WIN_SSH:-}" ]]; then
     RUN_WINDOWS=1
   fi
@@ -99,7 +106,7 @@ build_js_bundle() {
   echo "==> Building tests/js_e2e_client (--target js --release)"
   (
     cd "${REPO_ROOT}/tests/js_e2e_client"
-    moon build . --target js --release --deny-warn
+    MBT_TARGET=js moon build . --target js --release --deny-warn
   )
   JS_BUNDLE="${REPO_ROOT}/tests/js_e2e_client/_build/js/release/build/opraying/webaudio_js_e2e_client/webaudio_js_e2e_client.js"
   if [[ ! -f "${JS_BUNDLE}" ]]; then
@@ -110,12 +117,12 @@ build_js_bundle() {
 
 run_macos() {
   build_js_bundle
-  echo "==> [macOS] Native CoreAudio AudioUnit & WKWebView JS (14/14 + parity)"
+  echo "==> [macOS] Native CoreAudio (WebAudioApple) & WKWebView JS (14/14 + parity)"
   (
     cd "${REPO_ROOT}/tests/apple_e2e"
     export MBT_WEBAUDIO_JS_BUNDLE="${JS_BUNDLE}"
-    moon test -p opraying/webaudio_apple_e2e --target native --deny-warn -v
-    moon test -p opraying/webaudio_apple_e2e/macos_e2e --target native --deny-warn -v
+    MBT_TARGET=macos moon test -p opraying/webaudio_apple_e2e --target native --deny-warn -v
+    MBT_TARGET=macos moon test -p opraying/webaudio_apple_e2e/macos_e2e --target native --deny-warn -v
   )
 }
 
@@ -130,7 +137,7 @@ run_ios_sim() {
     cd "${REPO_ROOT}/tests/apple_e2e"
     MOON_CC="${apple_cc}" \
       OBJC2_TARGET="ios-sim" \
-      WEBAUDIO_TARGET="ios-aarch64-simulator" \
+      MBT_TARGET="ios-sim" \
       moon test --build-only -p opraying/webaudio_apple_e2e --target native --target-dir _build/ios-sim --deny-warn
   )
   local exe="${REPO_ROOT}/tests/apple_e2e/_build/ios-sim/native/debug/test/opraying/webaudio_apple_e2e/webaudio_apple_e2e.blackbox_test.exe"
@@ -182,8 +189,9 @@ else:
 
 run_linux_docker() {
   echo "==> [Linux Docker] Ubuntu 24.04 + live PulseAudio daemon (module-null-sink) E2E"
-  if ! docker image inspect mbt-webaudio-linux-e2e >/dev/null 2>&1; then
-    docker build -t mbt-webaudio-linux-e2e \
+  local img="mbt-webaudio-linux-e2e:v2"
+  if ! docker image inspect "${img}" >/dev/null 2>&1; then
+    docker build -t "${img}" \
       -f "${REPO_ROOT}/scripts/docker/Dockerfile.linux-e2e" \
       "${REPO_ROOT}/scripts/docker"
   fi
@@ -191,9 +199,9 @@ run_linux_docker() {
   docker run --rm \
     -v "${REPO_ROOT}:/work/github/mbt-webaudio" \
     -v "${moon_home_src}:/tmp/moon-home-src:ro" \
-    -e "WEBAUDIO_TARGET=linux" \
+    -e "MBT_TARGET=linux" \
     -e "MBT_WEBAUDIO_EXPECT_PULSE=1" \
-    mbt-webaudio-linux-e2e \
+    "${img}" \
     bash -lc 'set -euo pipefail
       cp -a /tmp/moon-home-src /tmp/moon-home
       export MOON_HOME=/tmp/moon-home
@@ -207,8 +215,39 @@ run_linux_docker() {
       pactl load-module module-null-sink sink_name=ci_null >/dev/null 2>&1 || true
       pactl set-default-sink ci_null >/dev/null 2>&1 || true
       cd /work/github/mbt-webaudio/tests/linux_e2e
-      moon test -p opraying/webaudio_linux_e2e --target native --target-dir /tmp/build-linux-e2e --deny-warn -v
+      MBT_TARGET=linux moon test -p opraying/webaudio_linux_e2e --target native --target-dir /tmp/build-linux-e2e --deny-warn -v
     '
+}
+
+run_windows_cross() {
+  echo "==> [Windows Cross] Cross-compiling & linking PE32+ x86_64 binary (WebAudioWin32)"
+  local win32_cc_dir="${WIN32_CC_DIR:-${GITHUB_ROOT}/mbt-win32/scripts/win32-cc}"
+  if [[ ! -x "${win32_cc_dir}/cc" ]]; then
+    echo "error: missing win32-cc wrapper at ${win32_cc_dir}/cc" >&2
+    exit 1
+  fi
+  local arch="${WIN32_ARCH:-x86_64}"
+  (
+    cd "${REPO_ROOT}/tests/win32_e2e"
+    MBT_TARGET=windows \
+      WIN32_LINK_GNU=1 \
+      WIN32_ARCH="${arch}" \
+      MOON_CC="${win32_cc_dir}/cc" \
+      MOON_AR="${win32_cc_dir}/ar" \
+      moon build . --target native --target-dir _build/win32-cross --release --deny-warn
+  )
+  local exe="${REPO_ROOT}/tests/win32_e2e/_build/win32-cross/native/release/build/opraying/webaudio_win32_e2e/webaudio_win32_e2e.exe"
+  if [[ ! -f "${exe}" ]]; then
+    echo "error: expected Windows PE32+ binary at ${exe}" >&2
+    exit 1
+  fi
+  local file_out
+  file_out="$(file "${exe}")"
+  echo "    ${file_out}"
+  if ! printf '%s\n' "${file_out}" | grep -q "PE32+ executable"; then
+    echo "error: unexpected Windows binary format: ${file_out}" >&2
+    exit 1
+  fi
 }
 
 run_windows() {
@@ -230,7 +269,7 @@ run_windows() {
 
   mkdir -p "${tmp}/stage/github" \
     "${tmp}/stage/js_bundle" \
-    "${tmp}/stage/moon_home/registry/cache/opraying/js"
+    "${tmp}/stage/moon_home/registry/cache/opraying"
 
   COPYFILE_DISABLE=1 tar -C "${GITHUB_ROOT}" \
     --exclude='mbt-webaudio/.git' \
@@ -245,9 +284,11 @@ run_windows() {
   if [[ -d "${MOON_HOME:-}/registry/index" ]]; then
     cp -R "${MOON_HOME}/registry/index" "${tmp}/stage/moon_home/registry/"
   fi
-  if [[ -f "${MOON_HOME:-}/registry/cache/opraying/js/0.2.0.zip" ]]; then
-    cp "${MOON_HOME}/registry/cache/opraying/js/0.2.0.zip" "${tmp}/stage/moon_home/registry/cache/opraying/js/"
-  fi
+  for dep in objc2 linux win32 jni js; do
+    if [[ -d "${MOON_HOME:-}/registry/cache/opraying/${dep}" ]]; then
+      cp -R "${MOON_HOME}/registry/cache/opraying/${dep}" "${tmp}/stage/moon_home/registry/cache/opraying/"
+    fi
+  done
 
   cat >"${tmp}/stage/run_edge_js_e2e.mjs" <<'JSEOF'
 import http from "node:http";
@@ -345,7 +386,7 @@ JSEOF
 \$ErrorActionPreference = 'Stop'
 \$root = '${rdir}'
 \$env:MOON_HOME = "\$root\\moon_home"
-\$env:WEBAUDIO_TARGET = 'windows'
+\$env:MBT_TARGET = 'windows'
 
 \$bat = "\$root\\run_native.cmd"
 @"
@@ -372,7 +413,12 @@ PSEOF
 }
 
 run_android() {
-  echo "==> [Android] Cross-compiling & linking android-aarch64 NDK binary"
+  echo "==> [Android] Cross-compiling & linking android-aarch64 NDK binary (WebAudioAndroid)"
+  local jni_cc_dir="${JNI_CC_DIR:-${GITHUB_ROOT}/mbt-jni/scripts/android-cc}"
+  if [[ ! -x "${jni_cc_dir}/cc" ]]; then
+    echo "error: missing android-cc wrapper at ${jni_cc_dir}/cc" >&2
+    exit 1
+  fi
   if [[ -n "${JNI_ANDROID_ENV:-}" && -f "${JNI_ANDROID_ENV}" ]]; then
     # shellcheck disable=SC1090
     source "${JNI_ANDROID_ENV}"
@@ -388,28 +434,46 @@ run_android() {
     echo "error: Android NDK not found (set ANDROID_NDK_HOME or ANDROID_HOME)" >&2
     exit 1
   fi
+  local sdk_root="${ANDROID_HOME:-$(dirname "$(dirname "${ndk_home}")")}"
+  local java_root="${JAVA_HOME:-}"
+  if [[ -z "${java_root}" ]] && command -v java >/dev/null 2>&1; then
+    local java_bin
+    java_bin="$(readlink -f "$(command -v java)" 2>/dev/null || command -v java)"
+    java_root="$(dirname "$(dirname "${java_bin}")")"
+  fi
   local host_tag="darwin-x86_64"
   if [[ "$(uname -s)" == "Linux" ]]; then
     host_tag="linux-x86_64"
   fi
   local ndk_bin="${ndk_home}/toolchains/llvm/prebuilt/${host_tag}/bin"
-  local cc="${ndk_bin}/aarch64-linux-android28-clang"
-  local ar="${ndk_bin}/llvm-ar"
-  if [[ ! -x "${cc}" ]]; then
-    echo "error: missing NDK clang at ${cc}" >&2
-    exit 1
-  fi
+  local abi="${ANDROID_ABI:-arm64-v8a}"
+  local min_api="${ANDROID_MIN_API:-28}"
+  local ndk_build_dir="${REPO_ROOT}/tests/android_e2e/_build/android-arm64"
+  mkdir -p "${ndk_build_dir}"
+  cat > "${ndk_build_dir}/android-env.sh" <<EOF
+export ANDROID_HOME="${sdk_root}"
+export ANDROID_NDK_HOME="${ndk_home}"
+export JAVA_HOME="${java_root}"
+EOF
+
   (
     cd "${REPO_ROOT}/tests/android_e2e"
-    WEBAUDIO_TARGET="android-aarch64" \
-      MOON_CC="${cc}" \
-      MOON_AR="${ar}" \
+    MBT_TARGET=android \
+      JNI_TARGET=android \
+      ANDROID_ABI="${abi}" \
+      ANDROID_MIN_API="${min_api}" \
+      JNI_ANDROID_ENV="${ndk_build_dir}/android-env.sh" \
+      MOON_CC="${jni_cc_dir}/cc" \
+      MOON_AR="${jni_cc_dir}/ar" \
       moon build . --target native --target-dir _build/android-arm64 --release --deny-warn
   )
-  local bin="${REPO_ROOT}/tests/android_e2e/_build/android-arm64/native/release/build/opraying/webaudio_android_e2e/webaudio_android_e2e.exe"
-  file "${bin}" | grep -q "ARM aarch64"
-  "${ndk_bin}/llvm-readelf" -d "${bin}" | grep -q "libdl.so"
-  "${ndk_bin}/llvm-readelf" -d "${bin}" | grep -q "libm.so"
+  local bin="${ndk_build_dir}/native/release/build/opraying/webaudio_android_e2e/webaudio_android_e2e.exe"
+  local file_out
+  file_out="$(file "${bin}")"
+  echo "    ${file_out}"
+  printf '%s\n' "${file_out}" | grep -q "ARM aarch64"
+  "${ndk_bin}/llvm-readelf" -d "${bin}" | grep -q "liblog.so"
+  "${ndk_bin}/llvm-readelf" -d "${bin}" | grep -q "libandroid.so"
   echo "    android-aarch64 binary ok: ${bin}"
 
   if command -v adb >/dev/null 2>&1; then
@@ -426,6 +490,7 @@ run_android() {
 [[ "${RUN_MACOS}" -eq 1 ]] && run_macos
 [[ "${RUN_IOS_SIM}" -eq 1 ]] && run_ios_sim
 [[ "${RUN_LINUX}" -eq 1 ]] && run_linux_docker
+[[ "${RUN_WINDOWS_CROSS}" -eq 1 ]] && run_windows_cross
 [[ "${RUN_WINDOWS}" -eq 1 ]] && run_windows
 [[ "${RUN_ANDROID}" -eq 1 ]] && run_android
 

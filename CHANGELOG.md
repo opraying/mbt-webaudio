@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-12-02)
+
+- **Zero custom FFI across the entire repository**: removed `WebAudioNative/` (`pcm_native.c`) and `prebuild.mbtx`. Every package in `opraying/webaudio` is now 100% pure MoonBit with zero `.c`/`.h`/`.m`/`.mm` files and zero `extern "C"` / `extern "js"` declarations in non-test code.
+- **Dedicated platform hardware backend packages** reusing the existing `opraying/*` platform bindings directly:
+  - `WebAudioApple`: Apple CoreAudio / `AudioToolbox` driver (`AppleAudioStream`, `AppleAudioDriver`, `AppleAudioBackend`) over `opraying/objc2/AudioToolbox`.
+  - `WebAudioLinux`: Linux PulseAudio / ALSA driver (`LinuxAudioStream`, `LinuxAudioDriver`, `LinuxAudioBackend`) over `opraying/linux/Audio`.
+  - `WebAudioWin32`: Windows WASAPI driver (`Win32AudioStream`, `Win32AudioDriver`, `Win32AudioBackend`) over `opraying/win32/Audioclient`.
+  - `WebAudioAndroid`: Android AAudio / `AudioTrack` driver (`AndroidAudioStream`, `AndroidAudioDriver`, `AndroidAudioBackend`) over `opraying/jni/AndroidMedia`.
+- **Typed `WebAudioBrowser` (`js`)**: refactored directly onto typed `opraying/js/WebAudio`, `opraying/js/ArrayBuffer`, and `opraying/js/JsRuntime` with zero `extern "js"` declarations in non-test code.
+- **6-target real E2E verification**: macOS CoreAudio, macOS `WKWebView` JS (with numerical parity vs `SoftwareAudioBackend`), iOS Simulator `RemoteIO`, Linux Docker PulseAudio, Android NDK `arm64-v8a`, and Windows `PE32+ x86_64` cross-link.
+
 ## 0.1.1 (2026-12-02)
 
 - `WebAudio`: Honor initial `param1`/`param2` values when finite in `AudioSessionRegistry::create_node` (`Gain`, `Oscillator`, `BiquadFilter`, `Delay`, `StereoPanner`, `Analyser`, `ConstantSource`) and start offline `AudioSessionRegistry` contexts in W3C `Suspended` (`0`) state transitioning to `Closed` (`2`) after `render_offline_f32_le`.
@@ -7,8 +18,6 @@
 ## 0.1.0 (2026-12-02)
 
 - Initial standalone release of `opraying/webaudio` (`native + js`).
-- `WebAudio`: Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `BaseAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes: `AudioDestinationNode`, `GainNode`, `ConstantSourceNode`, `OscillatorNode`, `AudioBufferSourceNode`, `BiquadFilterNode`, `IIRFilterNode`, `DelayNode`, `WaveShaperNode`, `ConvolverNode`, `StereoPannerNode`, `PannerNode`, `DynamicsCompressorNode`, `AnalyserNode`, `ChannelSplitterNode`, `ChannelMergerNode`), pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`), `AudioOutputDriver`, and `AudioSessionRegistry` / `AudioHost`.
+- `WebAudio`: Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `BaseAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes), pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`), `AudioOutputDriver`, and `AudioSessionRegistry` / `AudioHost`.
 - `WebAudioPcm`: RIFF/WAVE PCM codecs (`decode_wav`, `encode_wav_pcm16`, `encode_wav_f32`), `WavPlayer`, and `AudioCuePort`.
-- `WebAudioNative`: Self-contained C11 hardware PCM output stream across Apple `AudioUnit`, Linux PulseAudio/ALSA, Windows WASAPI, and Android `AAudio`.
 - `WebAudioBrowser`: Browser `window.AudioContext` and `window.OfflineAudioContext` backend over `opraying/js/WebAudio`.
-- Shared 14-suite W3C Web Audio conformance harness verified end-to-end on macOS CoreAudio, macOS `WKWebView` JS, iOS Simulator `RemoteIO`, Linux Docker PulseAudio, and Android NDK arm64.

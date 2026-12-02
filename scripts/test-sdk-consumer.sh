@@ -17,6 +17,25 @@ if [[ -z "${VERSION}" ]]; then
   exit 1
 fi
 
+HOST_OS="$(uname -s)"
+case "${HOST_OS}" in
+  Darwin)
+    HOST_MBT_TARGET="macos"
+    HOST_BACKEND_PKG="opraying/webaudio/WebAudioApple"
+    HOST_BACKEND_ALIAS="WebAudioApple"
+    ;;
+  Linux)
+    HOST_MBT_TARGET="linux"
+    HOST_BACKEND_PKG="opraying/webaudio/WebAudioLinux"
+    HOST_BACKEND_ALIAS="WebAudioLinux"
+    ;;
+  *)
+    HOST_MBT_TARGET="windows"
+    HOST_BACKEND_PKG="opraying/webaudio/WebAudioWin32"
+    HOST_BACKEND_ALIAS="WebAudioWin32"
+    ;;
+esac
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mbt-webaudio-sdk-consumer.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 
@@ -59,10 +78,10 @@ preferred_target = "native"
 supported_targets = "native"
 EOF
 
-cat > "${DEMO_NATIVE}/moon.pkg" <<'EOF'
+cat > "${DEMO_NATIVE}/moon.pkg" <<EOF
 import {
   "opraying/webaudio/WebAudio",
-  "opraying/webaudio/WebAudioNative",
+  "${HOST_BACKEND_PKG}",
 }
 
 pkgtype(kind: "executable")
@@ -70,7 +89,8 @@ pkgtype(kind: "executable")
 supported_targets = "native"
 EOF
 
-cat > "${DEMO_NATIVE}/main.mbt" <<'EOF'
+if [[ "${HOST_OS}" == "Darwin" ]]; then
+  cat > "${DEMO_NATIVE}/main.mbt" <<'EOF'
 ///|
 fn main {
   let ctx = @WebAudio.OfflineAudioContext::new(
@@ -87,18 +107,80 @@ fn main {
   osc.connect_to(gain).connect(ctx.destination())
   osc.start(when=0.0) catch { err => abort("\{err}") }
   let rendered = ctx.start_rendering_sync() catch { err => abort("\{err}") }
-  let stream = @WebAudioNative.NativeAudioStream::open(
+  let stream = @WebAudioApple.AppleAudioStream::open_offline(
     sample_rate=48000.0,
     channels=2,
   ) catch {
     err => abort("\{err}")
   }
   let samples = rendered.to_interleaved_f32()
-  let pushed = stream.write_interleaved_f32(samples[:])
+  let pushed = stream.push_f32_samples(samples)
   stream.close()
   println("consumer-native: ok frames=" + rendered.length().to_string() + " pushed=" + pushed.to_string())
 }
 EOF
+elif [[ "${HOST_OS}" == "Linux" ]]; then
+  cat > "${DEMO_NATIVE}/main.mbt" <<'EOF'
+///|
+fn main {
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=512,
+    sample_rate=48000.0,
+  ) catch {
+    err => abort("\{err}")
+  }
+  let osc = ctx.create_oscillator()
+  osc.frequency().set_value(440.0)
+  let gain = ctx.create_gain()
+  gain.gain().set_value(0.5)
+  osc.connect_to(gain).connect(ctx.destination())
+  osc.start(when=0.0) catch { err => abort("\{err}") }
+  let rendered = ctx.start_rendering_sync() catch { err => abort("\{err}") }
+  let stream = @WebAudioLinux.LinuxAudioStream::open(
+    sample_rate=48000.0,
+    channels=2,
+    allow_null_fallback=true,
+  ) catch {
+    err => abort("\{err}")
+  }
+  let samples = rendered.to_interleaved_f32()
+  let pushed = stream.push_f32_array(samples[:])
+  stream.close()
+  println("consumer-native: ok frames=" + rendered.length().to_string() + " pushed=" + pushed.to_string())
+}
+EOF
+else
+  cat > "${DEMO_NATIVE}/main.mbt" <<'EOF'
+///|
+fn main {
+  let ctx = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=512,
+    sample_rate=48000.0,
+  ) catch {
+    err => abort("\{err}")
+  }
+  let osc = ctx.create_oscillator()
+  osc.frequency().set_value(440.0)
+  let gain = ctx.create_gain()
+  gain.gain().set_value(0.5)
+  osc.connect_to(gain).connect(ctx.destination())
+  osc.start(when=0.0) catch { err => abort("\{err}") }
+  let rendered = ctx.start_rendering_sync() catch { err => abort("\{err}") }
+  let stream = @WebAudioWin32.Win32AudioStream::open_mock(
+    sample_rate=48000.0,
+    channels=2,
+  ) catch {
+    err => abort("\{err}")
+  }
+  let samples = rendered.to_interleaved_f32()
+  let pushed = stream.push_f32_array(samples[:]) catch { err => abort("\{err}") }
+  stream.close()
+  println("consumer-native: ok frames=" + rendered.length().to_string() + " pushed=" + pushed.to_string())
+}
+EOF
+fi
 
 cat > "${DEMO_JS}/moon.mod" <<EOF
 name = "demo/hello_webaudio_js"
@@ -143,9 +225,9 @@ EOF
 
 (
   cd "${WORK}"
-  echo "==> running standalone native consumer"
-  moon run hello-consumer-native --target native --deny-warn
+  echo "==> running standalone native consumer (${HOST_BACKEND_ALIAS})"
+  MBT_TARGET="${HOST_MBT_TARGET}" moon run hello-consumer-native --target native --deny-warn
   echo "==> running standalone js consumer"
-  moon run hello-consumer-js --target js --deny-warn
+  MBT_TARGET="js" moon run hello-consumer-js --target js --deny-warn
 )
 echo "test-sdk-consumer: ok"

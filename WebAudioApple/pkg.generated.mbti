@@ -1,0 +1,58 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioApple"
+
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+// Values
+pub fn default_audio_context(sample_rate? : Double, channels? : Int32, offline? : Bool) -> @WebAudio.AudioContext raise @WebAudio.AudioError
+
+pub fn is_supported() -> Bool
+
+// Errors
+
+// Types and methods
+pub struct AppleAudioBackend {
+  // private fields
+}
+pub fn AppleAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn AppleAudioBackend::driver(Self) -> AppleAudioDriver
+pub fn AppleAudioBackend::hardware_backend_name(Self) -> String
+pub fn AppleAudioBackend::last_stream(Self) -> AppleAudioStream?
+pub fn AppleAudioBackend::new(offline? : Bool) -> Self
+pub fn AppleAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct AppleAudioDriver {
+  // private fields
+}
+pub fn AppleAudioDriver::last_stream(Self) -> AppleAudioStream?
+pub fn AppleAudioDriver::new(offline? : Bool) -> Self
+pub impl @WebAudio.AudioOutputDriver for AppleAudioDriver
+
+pub struct AppleAudioStream {
+  // private fields
+}
+pub fn AppleAudioStream::available_write_frames(Self) -> Int32
+pub fn AppleAudioStream::backend_name(Self) -> String
+pub fn AppleAudioStream::buffered_frames(Self) -> Int32
+pub fn AppleAudioStream::channels(Self) -> Int32
+pub fn AppleAudioStream::close(Self) -> Unit
+pub fn AppleAudioStream::current_time_seconds(Self) -> Double
+pub fn AppleAudioStream::frames_rendered(Self) -> UInt64
+pub fn AppleAudioStream::is_offline(Self) -> Bool
+pub fn AppleAudioStream::open(sample_rate? : Double, channels? : Int32, frames_per_buffer? : Int32, ring_capacity_frames? : Int32) -> Self raise @WebAudio.AudioError
+pub fn AppleAudioStream::open_offline(sample_rate? : Double, channels? : Int32, frames_per_buffer? : Int32, ring_capacity_frames? : Int32) -> Self raise @WebAudio.AudioError
+pub fn AppleAudioStream::output_latency_seconds(Self) -> Double
+pub fn AppleAudioStream::push_f32_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32
+pub fn AppleAudioStream::render_offline_f32(Self, FixedArray[Float], frame_count? : Int32) -> Int32
+pub fn AppleAudioStream::resume_(Self) -> Unit raise @WebAudio.AudioError
+pub fn AppleAudioStream::sample_rate(Self) -> Double
+pub fn AppleAudioStream::start(Self) -> Unit raise @WebAudio.AudioError
+pub fn AppleAudioStream::suspend(Self) -> Unit raise @WebAudio.AudioError
+pub fn AppleAudioStream::underrun_frames(Self) -> UInt64
+pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream
+
+// Type aliases
+
+// Traits

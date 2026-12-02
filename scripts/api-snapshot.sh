@@ -33,10 +33,23 @@ pkgs() {
   done
 }
 
+NATIVE_MBT="macos"
+case "$(uname -s)" in
+  Linux) NATIVE_MBT="linux" ;;
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) NATIVE_MBT="windows" ;;
+esac
+
+refresh_mbti() {
+  MBT_TARGET="${MBT_TARGET:-${NATIVE_MBT}}" moon info --target native >/dev/null
+  MBT_TARGET="js" moon info --target js >/dev/null || true
+  if [[ -f "_build/js/debug/check/WebAudioBrowser/WebAudioBrowser.mbti" ]]; then
+    cp "_build/js/debug/check/WebAudioBrowser/WebAudioBrowser.mbti" "WebAudioBrowser/pkg.generated.mbti"
+  fi
+}
+
 case "$cmd" in
   save)
-    moon info --target native >/dev/null
-    moon info --target js >/dev/null
+    refresh_mbti
     rm -rf "$dir"
     mkdir -p "$dir"
     n=0
@@ -48,8 +61,7 @@ case "$cmd" in
     echo "saved $n package interfaces to $dir"
     ;;
   diff)
-    moon info --target native >/dev/null
-    moon info --target js >/dev/null
+    refresh_mbti
     [[ -d "$dir" ]] || { echo "no baseline at $dir (run: $0 save)" >&2; exit 2; }
     broke="$(mktemp)"
     rm -f "$broke"

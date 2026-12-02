@@ -1,0 +1,60 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/webaudio/WebAudioLinux"
+
+import {
+  "opraying/webaudio/WebAudio",
+}
+
+// Values
+pub fn default_audio_context(sample_rate? : Double, channels? : Int32, allow_null_fallback? : Bool) -> @WebAudio.AudioContext raise @WebAudio.AudioError
+
+pub fn is_alsa_available() -> Bool
+
+pub fn is_pulse_available() -> Bool
+
+pub fn is_supported() -> Bool
+
+// Errors
+
+// Types and methods
+pub struct LinuxAudioBackend {
+  // private fields
+}
+pub fn LinuxAudioBackend::as_backend(Self) -> &@WebAudio.AudioBackend
+pub fn LinuxAudioBackend::driver(Self) -> LinuxAudioDriver
+pub fn LinuxAudioBackend::hardware_backend_name(Self) -> String
+pub fn LinuxAudioBackend::last_stream(Self) -> LinuxAudioStream?
+pub fn LinuxAudioBackend::new(allow_null_fallback? : Bool) -> Self
+pub fn LinuxAudioBackend::software_backend(Self) -> @WebAudio.SoftwareAudioBackend
+
+pub struct LinuxAudioDriver {
+  // private fields
+}
+pub fn LinuxAudioDriver::last_stream(Self) -> LinuxAudioStream?
+pub fn LinuxAudioDriver::new(allow_null_fallback? : Bool) -> Self
+pub impl @WebAudio.AudioOutputDriver for LinuxAudioDriver
+
+pub struct LinuxAudioStream {
+  // private fields
+}
+pub fn LinuxAudioStream::available_write_frames(Self) -> Int32
+pub fn LinuxAudioStream::backend_name(Self) -> String
+pub fn LinuxAudioStream::buffered_frames(Self) -> Int32
+pub fn LinuxAudioStream::channels(Self) -> Int32
+pub fn LinuxAudioStream::close(Self) -> Unit
+pub fn LinuxAudioStream::current_time_seconds(Self) -> Double
+pub fn LinuxAudioStream::open(sample_rate? : Double, channels? : Int32, buffer_frames? : Int32, allow_null_fallback? : Bool, app_name? : String, stream_name? : String) -> Self raise @WebAudio.AudioError
+pub fn LinuxAudioStream::output_latency_seconds(Self) -> Double
+pub fn LinuxAudioStream::played_frames(Self) -> UInt64
+pub fn LinuxAudioStream::push_f32_array(Self, ArrayView[Float]) -> Int32
+pub fn LinuxAudioStream::push_f32_samples(Self, FixedArray[Float], sample_count? : Int32) -> Int32
+pub fn LinuxAudioStream::resume_(Self) -> Unit raise @WebAudio.AudioError
+pub fn LinuxAudioStream::sample_rate(Self) -> Double
+pub fn LinuxAudioStream::start(Self) -> Unit raise @WebAudio.AudioError
+pub fn LinuxAudioStream::suspend(Self) -> Unit raise @WebAudio.AudioError
+pub fn LinuxAudioStream::written_frames(Self) -> UInt64
+pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream
+
+// Type aliases
+
+// Traits

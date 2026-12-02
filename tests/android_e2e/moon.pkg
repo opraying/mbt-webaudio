@@ -1,6 +1,6 @@
 import {
   "opraying/webaudio/WebAudio",
-  "opraying/webaudio/WebAudioNative" @native,
+  "opraying/webaudio/WebAudioAndroid" @android,
   "opraying/webaudio_conformance" @conf,
 }
 

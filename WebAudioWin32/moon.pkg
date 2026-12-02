@@ -1,0 +1,11 @@
+import {
+  "opraying/webaudio/WebAudio",
+  "opraying/win32/Audioclient",
+  "opraying/win32/Win32Runtime",
+}
+
+import {
+  "moonbitlang/core/math",
+} for "test"
+
+supported_targets = "native"

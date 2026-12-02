@@ -1,706 +1,23 @@
 ///|
 /// - **Overlay**: higher-order
 ///
-/// Browser W3C Web Audio 1.1 backend (`BrowserAudioBackend`) and live PCM
-/// output driver (`BrowserAudioOutputDriver`) targeting `window.AudioContext`
-/// and `window.OfflineAudioContext` on the JS target.
-
-///|
-#external
-priv type JsHandle
-
-///|
-extern "js" fn js_webaudio_available() -> Bool =
-  #|() => {
-  #|  const g = globalThis;
-  #|  return typeof (g.AudioContext || g.webkitAudioContext) === 'function'
-  #|      || typeof (g.OfflineAudioContext || g.webkitOfflineAudioContext) === 'function';
-  #|}
-
-///|
-extern "js" fn js_create_live_ctx(
-  sample_rate : Double,
-  channels : Int32,
-) -> JsHandle =
-  #|(sr, ch) => {
-  #|  const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-  #|  if (typeof Ctor !== 'function') throw new Error('AudioContext is not available');
-  #|  let ctx;
-  #|  try { ctx = new Ctor({ sampleRate: sr }); } catch (_) { ctx = new Ctor(); }
-  #|  try {
-  #|    if (ctx.destination && ch > 0 && ch <= (ctx.destination.maxChannelCount || 2)) {
-  #|      ctx.destination.channelCount = ch;
-  #|    }
-  #|  } catch (_) {}
-  #|  return ctx;
-  #|}
-
-///|
-extern "js" fn js_create_offline_ctx(
-  channels : Int32,
-  length : Int32,
-  sample_rate : Double,
-) -> JsHandle =
-  #|(ch, len, sr) => {
-  #|  const Ctor = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
-  #|  if (typeof Ctor !== 'function') throw new Error('OfflineAudioContext is not available');
-  #|  return new Ctor(ch, len, sr);
-  #|}
-
-///|
-extern "js" fn js_ctx_sample_rate(ctx : JsHandle) -> Double =
-  #|(ctx) => Number(ctx.sampleRate || 48000)
-
-///|
-extern "js" fn js_ctx_channels(ctx : JsHandle) -> Int32 =
-  #|(ctx) => Number((ctx.destination && ctx.destination.channelCount) || 2) | 0
-
-///|
-extern "js" fn js_ctx_state(ctx : JsHandle) -> Int32 =
-  #|(ctx) => {
-  #|  const s = String(ctx.state || 'suspended');
-  #|  if (s === 'running') return 1;
-  #|  if (s === 'closed') return 2;
-  #|  return 0;
-  #|}
-
-///|
-extern "js" fn js_ctx_current_time(ctx : JsHandle) -> Double =
-  #|(ctx) => Number(ctx.currentTime || 0)
-
-///|
-extern "js" fn js_ctx_base_latency(ctx : JsHandle) -> Double =
-  #|(ctx) => Number(ctx.baseLatency || 0)
-
-///|
-extern "js" fn js_ctx_output_latency(ctx : JsHandle) -> Double =
-  #|(ctx) => Number(ctx.outputLatency || 0)
-
-///|
-extern "js" fn js_ctx_destination(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.destination
-
-///|
-extern "js" fn js_ctx_set_state(
-  ctx : JsHandle,
-  target : Int32,
-  on_ok : () -> Unit,
-  on_err : (String) -> Unit,
-) -> Unit =
-  #|(ctx, target, onOk, onErr) => {
-  #|  try {
-  #|    let p;
-  #|    if (target === 0 && typeof ctx.suspend === 'function') p = ctx.suspend();
-  #|    else if (target === 1 && typeof ctx.resume === 'function') p = ctx.resume();
-  #|    else if (target === 2 && typeof ctx.close === 'function') p = ctx.close();
-  #|    else { onOk(); return; }
-  #|    if (p && typeof p.then === 'function') {
-  #|      p.then(() => onOk(), (e) => onErr(String(e && e.message ? e.message : e)));
-  #|    } else {
-  #|      onOk();
-  #|    }
-  #|  } catch (e) {
-  #|    onErr(String(e && e.message ? e.message : e));
-  #|  }
-  #|}
-
-///|
-extern "js" fn js_ctx_start_rendering(
-  ctx : JsHandle,
-  on_ok : (JsHandle) -> Unit,
-  on_err : (String) -> Unit,
-) -> Unit =
-  #|(ctx, onOk, onErr) => {
-  #|  try {
-  #|    const p = ctx.startRendering();
-  #|    if (p && typeof p.then === 'function') {
-  #|      p.then((buf) => onOk(buf), (e) => onErr(String(e && e.message ? e.message : e)));
-  #|    } else {
-  #|      ctx.oncomplete = (ev) => onOk(ev.renderedBuffer);
-  #|    }
-  #|  } catch (e) {
-  #|    onErr(String(e && e.message ? e.message : e));
-  #|  }
-  #|}
-
-///|
-extern "js" fn js_ctx_decode_audio_data(
-  ctx : JsHandle,
-  bytes : Bytes,
-  on_ok : (JsHandle) -> Unit,
-  on_err : (String) -> Unit,
-) -> Unit =
-  #|(ctx, bytes, onOk, onErr) => {
-  #|  try {
-  #|    const u8 = new Uint8Array(bytes.length);
-  #|    for (let i = 0; i < bytes.length; i++) u8[i] = bytes[i];
-  #|    let settled = false;
-  #|    const ok = (b) => { if (!settled) { settled = true; onOk(b); } };
-  #|    const err = (e) => { if (!settled) { settled = true; onErr(String(e && e.message ? e.message : e)); } };
-  #|    const p = ctx.decodeAudioData(u8.buffer, ok, err);
-  #|    if (p && typeof p.then === 'function') p.then(ok, err);
-  #|  } catch (e) {
-  #|    onErr(String(e && e.message ? e.message : e));
-  #|  }
-  #|}
-
-///|
-extern "js" fn js_buf_channels(buf : JsHandle) -> Int32 =
-  #|(b) => Number(b.numberOfChannels || 1) | 0
-
-///|
-extern "js" fn js_buf_length(buf : JsHandle) -> Int32 =
-  #|(b) => Number(b.length || 0) | 0
-
-///|
-extern "js" fn js_buf_sample_rate(buf : JsHandle) -> Double =
-  #|(b) => Number(b.sampleRate || 48000)
-
-///|
-extern "js" fn js_buf_copy_channel_out(
-  buf : JsHandle,
-  ch : Int32,
-  dst : FixedArray[Float],
-) -> Unit =
-  #|(b, ch, dst) => {
-  #|  const src = b.getChannelData(ch);
-  #|  const n = Math.min(src.length, dst.length);
-  #|  for (let i = 0; i < n; i++) dst[i] = Math.fround(src[i]);
-  #|}
-
-///|
-extern "js" fn js_create_audio_buffer(
-  ctx : JsHandle,
-  channels : Int32,
-  length : Int32,
-  sample_rate : Double,
-) -> JsHandle =
-  #|(ctx, ch, len, sr) => ctx.createBuffer(ch, len, sr)
-
-///|
-extern "js" fn js_buf_copy_channel_in(
-  buf : JsHandle,
-  ch : Int32,
-  src : FixedArray[Float],
-) -> Unit =
-  #|(b, ch, src) => {
-  #|  const dst = b.getChannelData(ch);
-  #|  const n = Math.min(src.length, dst.length);
-  #|  for (let i = 0; i < n; i++) dst[i] = src[i];
-  #|}
-
-///|
-extern "js" fn js_create_gain(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createGain()
-
-///|
-extern "js" fn js_create_constant_source(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => typeof ctx.createConstantSource === 'function' ? ctx.createConstantSource() : new ConstantSourceNode(ctx)
-
-///|
-extern "js" fn js_create_oscillator(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createOscillator()
-
-///|
-extern "js" fn js_create_buffer_source(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createBufferSource()
-
-///|
-extern "js" fn js_create_biquad_filter(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createBiquadFilter()
-
-///|
-extern "js" fn js_create_iir_filter(
-  ctx : JsHandle,
-  ff : FixedArray[Double],
-  fb : FixedArray[Double],
-) -> JsHandle =
-  #|(ctx, ff, fb) => {
-  #|  const ffa = Array.from(ff);
-  #|  const fba = Array.from(fb);
-  #|  return typeof ctx.createIIRFilter === 'function'
-  #|    ? ctx.createIIRFilter(ffa, fba)
-  #|    : new IIRFilterNode(ctx, { feedforward: ffa, feedback: fba });
-  #|}
-
-///|
-extern "js" fn js_create_delay(ctx : JsHandle, max_delay : Double) -> JsHandle =
-  #|(ctx, m) => ctx.createDelay(m)
-
-///|
-extern "js" fn js_create_wave_shaper(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createWaveShaper()
-
-///|
-extern "js" fn js_create_convolver(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createConvolver()
-
-///|
-extern "js" fn js_create_stereo_panner(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createStereoPanner()
-
-///|
-extern "js" fn js_create_panner(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createPanner()
-
-///|
-extern "js" fn js_create_compressor(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createDynamicsCompressor()
-
-///|
-extern "js" fn js_create_analyser(ctx : JsHandle) -> JsHandle =
-  #|(ctx) => ctx.createAnalyser()
-
-///|
-extern "js" fn js_create_splitter(ctx : JsHandle, outputs : Int32) -> JsHandle =
-  #|(ctx, n) => ctx.createChannelSplitter(n)
-
-///|
-extern "js" fn js_create_merger(ctx : JsHandle, inputs : Int32) -> JsHandle =
-  #|(ctx, n) => ctx.createChannelMerger(n)
-
-///|
-extern "js" fn js_connect_node(
-  src : JsHandle,
-  dst : JsHandle,
-  output : Int32,
-  input : Int32,
-) -> Unit =
-  #|(s, d, o, i) => { s.connect(d, o, i); }
-
-///|
-extern "js" fn js_connect_param(
-  src : JsHandle,
-  param : JsHandle,
-  output : Int32,
-) -> Unit =
-  #|(s, p, o) => { s.connect(p, o); }
-
-///|
-extern "js" fn js_disconnect_all(src : JsHandle) -> Unit =
-  #|(s) => { try { s.disconnect(); } catch (_) {} }
-
-///|
-extern "js" fn js_disconnect_output(src : JsHandle, output : Int32) -> Unit =
-  #|(s, o) => { try { s.disconnect(o); } catch (_) {} }
-
-///|
-extern "js" fn js_disconnect_node(
-  src : JsHandle,
-  dst : JsHandle,
-  output : Int32,
-  input : Int32,
-) -> Unit =
-  #|(s, d, o, i) => { try { s.disconnect(d, o, i); } catch (_) {} }
-
-///|
-extern "js" fn js_disconnect_param(
-  src : JsHandle,
-  param : JsHandle,
-  output : Int32,
-) -> Unit =
-  #|(s, p, o) => { try { s.disconnect(p, o); } catch (_) {} }
-
-///|
-extern "js" fn js_node_channel_count(node : JsHandle) -> Int32 =
-  #|(n) => Number(n.channelCount || 2) | 0
-
-///|
-extern "js" fn js_node_set_channel_count(
-  node : JsHandle,
-  count : Int32,
-) -> Unit =
-  #|(n, c) => { n.channelCount = c; }
-
-///|
-extern "js" fn js_node_set_channel_count_mode(
-  node : JsHandle,
-  mode : String,
-) -> Unit =
-  #|(n, m) => { n.channelCountMode = m; }
-
-///|
-extern "js" fn js_node_set_channel_interpretation(
-  node : JsHandle,
-  interp : String,
-) -> Unit =
-  #|(n, v) => { n.channelInterpretation = v; }
-
-///|
-extern "js" fn js_get_node_param(node : JsHandle, name : String) -> JsHandle =
-  #|(n, name) => {
-  #|  const p = n[name];
-  #|  if (p) return p;
-  #|  return { value: 0, automationRate: 'a-rate',
-  #|    setValueAtTime(){}, linearRampToValueAtTime(){}, exponentialRampToValueAtTime(){},
-  #|    setTargetAtTime(){}, setValueCurveAtTime(){}, cancelScheduledValues(){}, cancelAndHoldAtTime(){} };
-  #|}
-
-///|
-extern "js" fn js_get_listener_param(ctx : JsHandle, name : String) -> JsHandle =
-  #|(ctx, name) => {
-  #|  const l = ctx.listener;
-  #|  if (l && l[name] && typeof l[name].setValueAtTime === 'function') return l[name];
-  #|  const state = l.__mbtState || (l.__mbtState = {
-  #|    positionX: 0, positionY: 0, positionZ: 0,
-  #|    forwardX: 0, forwardY: 0, forwardZ: -1,
-  #|    upX: 0, upY: 1, upZ: 0
-  #|  });
-  #|  const sync = () => {
-  #|    if (typeof l.setPosition === 'function') l.setPosition(state.positionX, state.positionY, state.positionZ);
-  #|    if (typeof l.setOrientation === 'function') l.setOrientation(state.forwardX, state.forwardY, state.forwardZ, state.upX, state.upY, state.upZ);
-  #|  };
-  #|  return {
-  #|    get value() { return state[name] || 0; },
-  #|    set value(v) { state[name] = v; sync(); },
-  #|    automationRate: 'a-rate',
-  #|    setValueAtTime(v) { state[name] = v; sync(); },
-  #|    linearRampToValueAtTime(v) { state[name] = v; sync(); },
-  #|    exponentialRampToValueAtTime(v) { state[name] = v; sync(); },
-  #|    setTargetAtTime(v) { state[name] = v; sync(); },
-  #|    setValueCurveAtTime(vs) { if (vs.length) { state[name] = vs[vs.length - 1]; sync(); } },
-  #|    cancelScheduledValues() {},
-  #|    cancelAndHoldAtTime() {}
-  #|  };
-  #|}
-
-///|
-extern "js" fn js_param_get_value(p : JsHandle) -> Double =
-  #|(p) => Number(p.value)
-
-///|
-extern "js" fn js_param_set_value(p : JsHandle, v : Double) -> Unit =
-  #|(p, v) => { p.value = v; }
-
-///|
-extern "js" fn js_param_get_rate(p : JsHandle) -> Int32 =
-  #|(p) => String(p.automationRate || 'a-rate') === 'k-rate' ? 1 : 0
-
-///|
-extern "js" fn js_param_set_rate(p : JsHandle, rate : Int32) -> Unit =
-  #|(p, r) => { try { p.automationRate = r === 1 ? 'k-rate' : 'a-rate'; } catch (_) {} }
-
-///|
-extern "js" fn js_param_set_value_at_time(
-  p : JsHandle,
-  v : Double,
-  t : Double,
-) -> String =
-  #|(p, v, t) => { try { p.setValueAtTime(v, t); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_param_linear_ramp(
-  p : JsHandle,
-  v : Double,
-  t : Double,
-) -> String =
-  #|(p, v, t) => { try { p.linearRampToValueAtTime(v, t); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_param_exp_ramp(
-  p : JsHandle,
-  v : Double,
-  t : Double,
-) -> String =
-  #|(p, v, t) => { try { p.exponentialRampToValueAtTime(v, t); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_param_set_target(
-  p : JsHandle,
-  v : Double,
-  t : Double,
-  tc : Double,
-) -> String =
-  #|(p, v, t, tc) => { try { p.setTargetAtTime(v, t, tc); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_param_set_curve(
-  p : JsHandle,
-  vals : FixedArray[Double],
-  t : Double,
-  dur : Double,
-) -> String =
-  #|(p, vals, t, dur) => {
-  #|  try {
-  #|    const f32 = new Float32Array(vals.length);
-  #|    for (let i = 0; i < vals.length; i++) f32[i] = vals[i];
-  #|    p.setValueCurveAtTime(f32, t, dur);
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_param_cancel(p : JsHandle, t : Double) -> String =
-  #|(p, t) => { try { p.cancelScheduledValues(t); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_param_cancel_and_hold(p : JsHandle, t : Double) -> String =
-  #|(p, t) => {
-  #|  try {
-  #|    if (typeof p.cancelAndHoldAtTime === 'function') p.cancelAndHoldAtTime(t);
-  #|    else p.cancelScheduledValues(t);
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_source_start(
-  node : JsHandle,
-  is_buf_src : Bool,
-  when : Double,
-  offset : Double,
-  has_duration : Bool,
-  duration : Double,
-) -> String =
-  #|(n, isBuf, when, off, hasDur, dur) => {
-  #|  try {
-  #|    if (isBuf) {
-  #|      if (hasDur) n.start(when, off, dur);
-  #|      else if (off > 0) n.start(when, off);
-  #|      else n.start(when);
-  #|    } else {
-  #|      n.start(when);
-  #|    }
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_source_stop(node : JsHandle, when : Double) -> String =
-  #|(n, when) => { try { n.stop(when); return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_osc_get_type(node : JsHandle) -> String =
-  #|(n) => String(n.type || 'sine')
-
-///|
-extern "js" fn js_osc_set_type(node : JsHandle, ty : String) -> Unit =
-  #|(n, t) => { n.type = t; }
-
-///|
-extern "js" fn js_osc_set_periodic_wave(
-  ctx : JsHandle,
-  node : JsHandle,
-  real : FixedArray[Double],
-  imag : FixedArray[Double],
-  disable_norm : Bool,
-) -> String =
-  #|(ctx, n, real, imag, dn) => {
-  #|  try {
-  #|    const r = new Float32Array(real.length);
-  #|    const im = new Float32Array(imag.length);
-  #|    for (let i = 0; i < real.length; i++) r[i] = real[i];
-  #|    for (let i = 0; i < imag.length; i++) im[i] = imag[i];
-  #|    const pw = ctx.createPeriodicWave(r, im, { disableNormalization: dn });
-  #|    n.setPeriodicWave(pw);
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_node_set_buffer(node : JsHandle, buf : JsHandle) -> Unit =
-  #|(n, b) => { n.buffer = b; }
-
-///|
-extern "js" fn js_node_clear_buffer(node : JsHandle) -> Unit =
-  #|(n) => { n.buffer = null; }
-
-///|
-extern "js" fn js_bufsrc_get_loop(node : JsHandle) -> Bool =
-  #|(n) => Boolean(n.loop)
-
-///|
-extern "js" fn js_bufsrc_set_loop(node : JsHandle, v : Bool) -> Unit =
-  #|(n, v) => { n.loop = v; }
-
-///|
-extern "js" fn js_bufsrc_get_loop_start(node : JsHandle) -> Double =
-  #|(n) => Number(n.loopStart || 0)
-
-///|
-extern "js" fn js_bufsrc_set_loop_start(node : JsHandle, v : Double) -> Unit =
-  #|(n, v) => { n.loopStart = v; }
-
-///|
-extern "js" fn js_bufsrc_get_loop_end(node : JsHandle) -> Double =
-  #|(n) => Number(n.loopEnd || 0)
-
-///|
-extern "js" fn js_bufsrc_set_loop_end(node : JsHandle, v : Double) -> Unit =
-  #|(n, v) => { n.loopEnd = v; }
-
-///|
-extern "js" fn js_biquad_get_type(node : JsHandle) -> String =
-  #|(n) => String(n.type || 'lowpass')
-
-///|
-extern "js" fn js_biquad_set_type(node : JsHandle, ty : String) -> Unit =
-  #|(n, t) => { n.type = t; }
-
-///|
-extern "js" fn js_filter_get_freq_resp(
-  node : JsHandle,
-  freqs : FixedArray[Float],
-  mag : FixedArray[Float],
-  phase : FixedArray[Float],
-) -> String =
-  #|(n, freqs, mag, phase) => {
-  #|  try {
-  #|    const len = freqs.length;
-  #|    const f = new Float32Array(len);
-  #|    const m = new Float32Array(len);
-  #|    const p = new Float32Array(len);
-  #|    for (let i = 0; i < len; i++) f[i] = freqs[i];
-  #|    n.getFrequencyResponse(f, m, p);
-  #|    for (let i = 0; i < len; i++) {
-  #|      mag[i] = Math.fround(m[i]);
-  #|      phase[i] = Math.fround(p[i]);
-  #|    }
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_ws_set_curve(
-  node : JsHandle,
-  curve : FixedArray[Float],
-) -> String =
-  #|(n, c) => {
-  #|  try {
-  #|    const f = new Float32Array(c.length);
-  #|    for (let i = 0; i < c.length; i++) f[i] = c[i];
-  #|    n.curve = f;
-  #|    return '';
-  #|  } catch (e) { return String(e); }
-  #|}
-
-///|
-extern "js" fn js_ws_clear_curve(node : JsHandle) -> Unit =
-  #|(n) => { n.curve = null; }
-
-///|
-extern "js" fn js_ws_get_oversample(node : JsHandle) -> String =
-  #|(n) => String(n.oversample || 'none')
-
-///|
-extern "js" fn js_ws_set_oversample(node : JsHandle, mode : String) -> Unit =
-  #|(n, m) => { n.oversample = m; }
-
-///|
-extern "js" fn js_conv_get_normalize(node : JsHandle) -> Bool =
-  #|(n) => Boolean(n.normalize)
-
-///|
-extern "js" fn js_conv_set_normalize(node : JsHandle, v : Bool) -> Unit =
-  #|(n, v) => { n.normalize = v; }
-
-///|
-extern "js" fn js_panner_get_model(node : JsHandle) -> String =
-  #|(n) => String(n.panningModel || 'equalpower')
-
-///|
-extern "js" fn js_panner_set_model(node : JsHandle, m : String) -> Unit =
-  #|(n, m) => { n.panningModel = m; }
-
-///|
-extern "js" fn js_panner_get_dist_model(node : JsHandle) -> String =
-  #|(n) => String(n.distanceModel || 'inverse')
-
-///|
-extern "js" fn js_panner_set_dist_model(node : JsHandle, m : String) -> Unit =
-  #|(n, m) => { n.distanceModel = m; }
-
-///|
-extern "js" fn js_panner_get_scalar(node : JsHandle, prop : String) -> Double =
-  #|(n, p) => Number(n[p] || 0)
-
-///|
-extern "js" fn js_panner_set_scalar(
-  node : JsHandle,
-  prop : String,
-  v : Double,
-) -> String =
-  #|(n, p, v) => { try { n[p] = v; return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_comp_reduction(node : JsHandle) -> Double =
-  #|(n) => Number(n.reduction || 0)
-
-///|
-extern "js" fn js_analyser_get_int(node : JsHandle, prop : String) -> Int32 =
-  #|(n, p) => Number(n[p] || 0) | 0
-
-///|
-extern "js" fn js_analyser_set_int(
-  node : JsHandle,
-  prop : String,
-  v : Int32,
-) -> String =
-  #|(n, p, v) => { try { n[p] = v; return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_analyser_get_num(node : JsHandle, prop : String) -> Double =
-  #|(n, p) => Number(n[p] || 0)
-
-///|
-extern "js" fn js_analyser_set_num(
-  node : JsHandle,
-  prop : String,
-  v : Double,
-) -> String =
-  #|(n, p, v) => { try { n[p] = v; return ''; } catch (e) { return String(e); } }
-
-///|
-extern "js" fn js_analyser_float_time(
-  node : JsHandle,
-  out : FixedArray[Float],
-) -> Unit =
-  #|(n, out) => {
-  #|  const a = new Float32Array(out.length);
-  #|  n.getFloatTimeDomainData(a);
-  #|  for (let i = 0; i < out.length; i++) out[i] = Math.fround(a[i]);
-  #|}
-
-///|
-extern "js" fn js_analyser_byte_time(
-  node : JsHandle,
-  out : FixedArray[Byte],
-) -> Unit =
-  #|(n, out) => {
-  #|  const a = new Uint8Array(out.length);
-  #|  n.getByteTimeDomainData(a);
-  #|  for (let i = 0; i < out.length; i++) out[i] = a[i];
-  #|}
-
-///|
-extern "js" fn js_analyser_float_freq(
-  node : JsHandle,
-  out : FixedArray[Float],
-) -> Unit =
-  #|(n, out) => {
-  #|  const a = new Float32Array(out.length);
-  #|  n.getFloatFrequencyData(a);
-  #|  for (let i = 0; i < out.length; i++) out[i] = Math.fround(a[i]);
-  #|}
-
-///|
-extern "js" fn js_analyser_byte_freq(
-  node : JsHandle,
-  out : FixedArray[Byte],
-) -> Unit =
-  #|(n, out) => {
-  #|  const a = new Uint8Array(out.length);
-  #|  n.getByteFrequencyData(a);
-  #|  for (let i = 0; i < out.length; i++) out[i] = a[i];
-  #|}
+/// Pure-MoonBit browser W3C Web Audio 1.1 backend (`BrowserAudioBackend`) and
+/// live PCM output driver (`BrowserAudioOutputDriver`) built directly over
+/// typed `opraying/js/WebAudio`, `opraying/js/ArrayBuffer`, and
+/// `opraying/js/JsRuntime` with zero `extern "js"` declarations.
+
+///|
+fn js_err_to_audio_error(err : @JsRuntime.JsError) -> @WebAudio.AudioError {
+  @WebAudio.AudioError::InvalidState(err.to_string())
+}
 
 ///|
 fn js_buf_to_mbt(
-  js_buf : JsHandle,
+  js_buf : @JsAudio.AudioBuffer,
 ) -> @WebAudio.AudioBuffer raise @WebAudio.AudioError {
-  let ch = js_buf_channels(js_buf)
-  let len = js_buf_length(js_buf)
-  let sr = js_buf_sample_rate(js_buf)
+  let ch = js_buf.number_of_channels()
+  let len = js_buf.length()
+  let sr = js_buf.sample_rate()
   let out = @WebAudio.AudioBuffer::new(
     number_of_channels=ch,
     length=len,
@@ -708,53 +25,384 @@ fn js_buf_to_mbt(
   )
   for c = 0; c < ch; c = c + 1 {
     let dst = out.get_channel_data(c)
-    js_buf_copy_channel_out(js_buf, c, dst)
+    let src = js_buf.get_channel_data(c) catch {
+      err => raise js_err_to_audio_error(err)
+    }
+    let n = if src.length() < dst.length() {
+      src.length()
+    } else {
+      dst.length()
+    }
+    for i = 0; i < n; i = i + 1 {
+      dst[i] = Float::from_double(src.get(i))
+    }
   }
   out
 }
 
 ///|
 fn mbt_buf_to_js(
-  ctx : JsHandle,
+  base : @JsAudio.BaseAudioContext,
   buf : @WebAudio.AudioBuffer,
-) -> JsHandle raise @WebAudio.AudioError {
+) -> @JsAudio.AudioBuffer raise @WebAudio.AudioError {
   let ch = buf.number_of_channels()
   let len = buf.length()
   let sr = buf.sample_rate()
-  let js_buf = js_create_audio_buffer(ctx, ch, len, sr)
+  let js_buf = base.create_buffer(ch, len, sr) catch {
+    err => raise js_err_to_audio_error(err)
+  }
   for c = 0; c < ch; c = c + 1 {
     let src = buf.get_channel_data(c)
-    js_buf_copy_channel_in(js_buf, c, src)
+    let dst = js_buf.get_channel_data(c) catch {
+      err => raise js_err_to_audio_error(err)
+    }
+    let n = if src.length() < dst.length() {
+      src.length()
+    } else {
+      dst.length()
+    }
+    for i = 0; i < n; i = i + 1 {
+      dst.set(i, src[i].to_double())
+    }
   }
   js_buf
 }
 
 ///|
-fn check_js_err(msg : String) -> Unit raise @WebAudio.AudioError {
-  if msg.length() > 0 {
-    raise @WebAudio.AudioError::InvalidState(msg)
+fn map_ctx_state(s : @JsAudio.AudioContextState) -> @WebAudio.AudioContextState {
+  match s {
+    @JsAudio.AudioContextState::Running => @WebAudio.AudioContextState::Running
+    @JsAudio.AudioContextState::Closed => @WebAudio.AudioContextState::Closed
+    @JsAudio.AudioContextState::Suspended =>
+      @WebAudio.AudioContextState::Suspended
+    @JsAudio.AudioContextState::Interrupted =>
+      @WebAudio.AudioContextState::Suspended
+  }
+}
+
+///|
+fn map_chan_mode_to_js(
+  m : @WebAudio.ChannelCountMode,
+) -> @JsAudio.ChannelCountMode {
+  match m {
+    @WebAudio.ChannelCountMode::Max => @JsAudio.ChannelCountMode::Max
+    @WebAudio.ChannelCountMode::ClampedMax =>
+      @JsAudio.ChannelCountMode::ClampedMax
+    @WebAudio.ChannelCountMode::Explicit => @JsAudio.ChannelCountMode::Explicit
+  }
+}
+
+///|
+fn map_chan_interp_to_js(
+  v : @WebAudio.ChannelInterpretation,
+) -> @JsAudio.ChannelInterpretation {
+  match v {
+    @WebAudio.ChannelInterpretation::Speakers =>
+      @JsAudio.ChannelInterpretation::Speakers
+    @WebAudio.ChannelInterpretation::Discrete =>
+      @JsAudio.ChannelInterpretation::Discrete
+  }
+}
+
+///|
+fn map_rate_from_js(r : @JsAudio.AutomationRate) -> @WebAudio.AutomationRate {
+  match r {
+    @JsAudio.AutomationRate::KRate => @WebAudio.AutomationRate::KRate
+    @JsAudio.AutomationRate::ARate => @WebAudio.AutomationRate::ARate
+  }
+}
+
+///|
+fn map_rate_to_js(r : @WebAudio.AutomationRate) -> @JsAudio.AutomationRate {
+  match r {
+    @WebAudio.AutomationRate::KRate => @JsAudio.AutomationRate::KRate
+    @WebAudio.AutomationRate::ARate => @JsAudio.AutomationRate::ARate
+  }
+}
+
+///|
+fn map_osc_from_js(t : @JsAudio.OscillatorType) -> @WebAudio.OscillatorType {
+  match t {
+    @JsAudio.OscillatorType::Sine => @WebAudio.OscillatorType::Sine
+    @JsAudio.OscillatorType::Square => @WebAudio.OscillatorType::Square
+    @JsAudio.OscillatorType::Sawtooth => @WebAudio.OscillatorType::Sawtooth
+    @JsAudio.OscillatorType::Triangle => @WebAudio.OscillatorType::Triangle
+    @JsAudio.OscillatorType::Custom => @WebAudio.OscillatorType::Custom
+  }
+}
+
+///|
+fn map_osc_to_js(t : @WebAudio.OscillatorType) -> @JsAudio.OscillatorType {
+  match t {
+    @WebAudio.OscillatorType::Sine => @JsAudio.OscillatorType::Sine
+    @WebAudio.OscillatorType::Square => @JsAudio.OscillatorType::Square
+    @WebAudio.OscillatorType::Sawtooth => @JsAudio.OscillatorType::Sawtooth
+    @WebAudio.OscillatorType::Triangle => @JsAudio.OscillatorType::Triangle
+    @WebAudio.OscillatorType::Custom => @JsAudio.OscillatorType::Custom
+  }
+}
+
+///|
+fn map_biquad_from_js(
+  t : @JsAudio.BiquadFilterType,
+) -> @WebAudio.BiquadFilterType {
+  match t {
+    @JsAudio.BiquadFilterType::Lowpass => @WebAudio.BiquadFilterType::Lowpass
+    @JsAudio.BiquadFilterType::Highpass => @WebAudio.BiquadFilterType::Highpass
+    @JsAudio.BiquadFilterType::Bandpass => @WebAudio.BiquadFilterType::Bandpass
+    @JsAudio.BiquadFilterType::Lowshelf => @WebAudio.BiquadFilterType::Lowshelf
+    @JsAudio.BiquadFilterType::Highshelf =>
+      @WebAudio.BiquadFilterType::Highshelf
+    @JsAudio.BiquadFilterType::Peaking => @WebAudio.BiquadFilterType::Peaking
+    @JsAudio.BiquadFilterType::Notch => @WebAudio.BiquadFilterType::Notch
+    @JsAudio.BiquadFilterType::Allpass => @WebAudio.BiquadFilterType::Allpass
+  }
+}
+
+///|
+fn map_biquad_to_js(
+  t : @WebAudio.BiquadFilterType,
+) -> @JsAudio.BiquadFilterType {
+  match t {
+    @WebAudio.BiquadFilterType::Lowpass => @JsAudio.BiquadFilterType::Lowpass
+    @WebAudio.BiquadFilterType::Highpass => @JsAudio.BiquadFilterType::Highpass
+    @WebAudio.BiquadFilterType::Bandpass => @JsAudio.BiquadFilterType::Bandpass
+    @WebAudio.BiquadFilterType::Lowshelf => @JsAudio.BiquadFilterType::Lowshelf
+    @WebAudio.BiquadFilterType::Highshelf =>
+      @JsAudio.BiquadFilterType::Highshelf
+    @WebAudio.BiquadFilterType::Peaking => @JsAudio.BiquadFilterType::Peaking
+    @WebAudio.BiquadFilterType::Notch => @JsAudio.BiquadFilterType::Notch
+    @WebAudio.BiquadFilterType::Allpass => @JsAudio.BiquadFilterType::Allpass
+  }
+}
+
+///|
+fn map_oversample_from_js(
+  m : @JsAudio.OverSampleType,
+) -> @WebAudio.OverSampleType {
+  match m {
+    @JsAudio.OverSampleType::None_ => @WebAudio.OverSampleType::None_
+    @JsAudio.OverSampleType::TwoX => @WebAudio.OverSampleType::TwoX
+    @JsAudio.OverSampleType::FourX => @WebAudio.OverSampleType::FourX
+  }
+}
+
+///|
+fn map_oversample_to_js(
+  m : @WebAudio.OverSampleType,
+) -> @JsAudio.OverSampleType {
+  match m {
+    @WebAudio.OverSampleType::None_ => @JsAudio.OverSampleType::None_
+    @WebAudio.OverSampleType::TwoX => @JsAudio.OverSampleType::TwoX
+    @WebAudio.OverSampleType::FourX => @JsAudio.OverSampleType::FourX
+  }
+}
+
+///|
+fn map_panning_from_js(
+  m : @JsAudio.PanningModelType,
+) -> @WebAudio.PanningModelType {
+  match m {
+    @JsAudio.PanningModelType::Hrtf => @WebAudio.PanningModelType::HRTF
+    @JsAudio.PanningModelType::EqualPower =>
+      @WebAudio.PanningModelType::Equalpower
+  }
+}
+
+///|
+fn map_panning_to_js(
+  m : @WebAudio.PanningModelType,
+) -> @JsAudio.PanningModelType {
+  match m {
+    @WebAudio.PanningModelType::HRTF => @JsAudio.PanningModelType::Hrtf
+    @WebAudio.PanningModelType::Equalpower =>
+      @JsAudio.PanningModelType::EqualPower
+  }
+}
+
+///|
+fn map_distance_from_js(
+  m : @JsAudio.DistanceModelType,
+) -> @WebAudio.DistanceModelType {
+  match m {
+    @JsAudio.DistanceModelType::Linear => @WebAudio.DistanceModelType::Linear
+    @JsAudio.DistanceModelType::Exponential =>
+      @WebAudio.DistanceModelType::Exponential
+    @JsAudio.DistanceModelType::Inverse => @WebAudio.DistanceModelType::Inverse
+  }
+}
+
+///|
+fn map_distance_to_js(
+  m : @WebAudio.DistanceModelType,
+) -> @JsAudio.DistanceModelType {
+  match m {
+    @WebAudio.DistanceModelType::Linear => @JsAudio.DistanceModelType::Linear
+    @WebAudio.DistanceModelType::Exponential =>
+      @JsAudio.DistanceModelType::Exponential
+    @WebAudio.DistanceModelType::Inverse => @JsAudio.DistanceModelType::Inverse
   }
 }
 
 ///|
 /// Return `true` when browser W3C Web Audio API (`AudioContext` or `OfflineAudioContext`) is available.
 pub fn is_available() -> Bool {
-  @JsAudio.is_available() || js_webaudio_available()
+  if @JsAudio.is_available() {
+    return true
+  }
+  let g = @JsRuntime.global_this()
+  @JsRuntime.js_typeof(g.get("OfflineAudioContext")) == "function" ||
+  @JsRuntime.js_typeof(g.get("webkitOfflineAudioContext")) == "function"
+}
+
+///|
+priv enum BrowserCtxKind {
+  Live(@JsAudio.AudioContext)
+  Offline(@JsAudio.OfflineAudioContext)
+}
+
+///|
+fn BrowserCtxKind::as_base(self : BrowserCtxKind) -> @JsAudio.BaseAudioContext {
+  match self {
+    Live(c) => c.as_base_audio_context()
+    Offline(c) => c.as_base_audio_context()
+  }
+}
+
+///|
+priv enum BrowserNodeKind {
+  Destination(@JsAudio.AudioDestinationNode)
+  Gain(@JsAudio.GainNode)
+  ConstantSource(@JsRuntime.Any)
+  Oscillator(@JsAudio.OscillatorNode)
+  BufferSource(@JsAudio.AudioBufferSourceNode)
+  BiquadFilter(@JsAudio.BiquadFilterNode)
+  IIRFilter(@JsRuntime.Any)
+  Delay(@JsAudio.DelayNode)
+  WaveShaper(@JsAudio.WaveShaperNode)
+  Convolver(@JsAudio.ConvolverNode)
+  StereoPanner(@JsAudio.StereoPannerNode)
+  Panner(@JsAudio.PannerNode)
+  Compressor(@JsAudio.DynamicsCompressorNode)
+  Analyser(@JsAudio.AnalyserNode)
+  Splitter(@JsAudio.ChannelSplitterNode)
+  Merger(@JsAudio.ChannelMergerNode)
+}
+
+///|
+fn BrowserNodeKind::as_audio_node(self : BrowserNodeKind) -> @JsAudio.AudioNode {
+  match self {
+    Destination(n) => n.as_audio_node()
+    Gain(n) => n.as_audio_node()
+    ConstantSource(a) => @JsRuntime.from_any(a)
+    Oscillator(n) => n.as_audio_node()
+    BufferSource(n) => n.as_audio_node()
+    BiquadFilter(n) => n.as_audio_node()
+    IIRFilter(a) => @JsRuntime.from_any(a)
+    Delay(n) => n.as_audio_node()
+    WaveShaper(n) => n.as_audio_node()
+    Convolver(n) => n.as_audio_node()
+    StereoPanner(n) => n.as_audio_node()
+    Panner(n) => n.as_audio_node()
+    Compressor(n) => n.as_audio_node()
+    Analyser(n) => n.as_audio_node()
+    Splitter(n) => n.as_audio_node()
+    Merger(n) => n.as_audio_node()
+  }
+}
+
+///|
+priv struct ListenerFallbackState {
+  listener : @JsAudio.AudioListener
+  mut position_x : Double
+  mut position_y : Double
+  mut position_z : Double
+  mut forward_x : Double
+  mut forward_y : Double
+  mut forward_z : Double
+  mut up_x : Double
+  mut up_y : Double
+  mut up_z : Double
+}
+
+///|
+fn ListenerFallbackState::sync(self : ListenerFallbackState) -> Unit {
+  self.listener.set_position(self.position_x, self.position_y, self.position_z) catch {
+    _ => ()
+  }
+  self.listener.set_orientation(
+    self.forward_x,
+    self.forward_y,
+    self.forward_z,
+    self.up_x,
+    self.up_y,
+    self.up_z,
+  ) catch {
+    _ => ()
+  }
+}
+
+///|
+fn ListenerFallbackState::get(
+  self : ListenerFallbackState,
+  name : String,
+) -> Double {
+  match name {
+    "positionX" => self.position_x
+    "positionY" => self.position_y
+    "positionZ" => self.position_z
+    "forwardX" => self.forward_x
+    "forwardY" => self.forward_y
+    "forwardZ" => self.forward_z
+    "upX" => self.up_x
+    "upY" => self.up_y
+    "upZ" => self.up_z
+    _ => 0.0
+  }
+}
+
+///|
+fn ListenerFallbackState::set(
+  self : ListenerFallbackState,
+  name : String,
+  v : Double,
+) -> Unit {
+  match name {
+    "positionX" => self.position_x = v
+    "positionY" => self.position_y = v
+    "positionZ" => self.position_z = v
+    "forwardX" => self.forward_x = v
+    "forwardY" => self.forward_y = v
+    "forwardZ" => self.forward_z = v
+    "upX" => self.up_x = v
+    "upY" => self.up_y = v
+    "upZ" => self.up_z = v
+    _ => ()
+  }
+  self.sync()
+}
+
+///|
+priv enum BrowserParamKind {
+  Native(@JsAudio.AudioParam)
+  ListenerLegacy(ListenerFallbackState, String)
+  Dummy(Ref[Double], Ref[@WebAudio.AutomationRate])
 }
 
 ///|
 priv struct BrowserCtxSlot {
-  ctx : JsHandle
-  nodes : Array[JsHandle]
-  is_buf_source : Array[Bool]
+  kind : BrowserCtxKind
+  base : @JsAudio.BaseAudioContext
+  nodes : Array[BrowserNodeKind]
   node_buffers : Map[Int32, @WebAudio.AudioBuffer]
-  params : Array[JsHandle]
+  params : Array[BrowserParamKind]
   param_cache : Map[String, Int32]
+  listener_fallback : ListenerFallbackState
 }
 
 ///|
 /// Browser W3C Web Audio 1.1 `AudioBackend` delegating directly to real browser
-/// `AudioContext` and `OfflineAudioContext`.
+/// `AudioContext` and `OfflineAudioContext` via typed `opraying/js/WebAudio`.
 pub struct BrowserAudioBackend {
   priv contexts : Map[Int32, BrowserCtxSlot]
   priv mut next_id : Int32
@@ -795,18 +443,32 @@ pub fn new_offline_audio_context(
 ///|
 fn BrowserAudioBackend::register_ctx(
   self : BrowserAudioBackend,
-  ctx : JsHandle,
+  kind : BrowserCtxKind,
 ) -> Int32 {
   let id = self.next_id
   self.next_id += 1
-  let dest = js_ctx_destination(ctx)
+  let base = kind.as_base()
+  let dest = base.destination()
+  let listener = base.listener()
   self.contexts[id] = {
-    ctx,
-    nodes: [dest],
-    is_buf_source: [false],
+    kind,
+    base,
+    nodes: [Destination(dest)],
     node_buffers: {},
     params: [],
     param_cache: {},
+    listener_fallback: {
+      listener,
+      position_x: 0.0,
+      position_y: 0.0,
+      position_z: 0.0,
+      forward_x: 0.0,
+      forward_y: 0.0,
+      forward_z: -1.0,
+      up_x: 0.0,
+      up_y: 1.0,
+      up_z: 0.0,
+    },
   }
   id
 }
@@ -815,15 +477,13 @@ fn BrowserAudioBackend::register_ctx(
 fn BrowserAudioBackend::add_node(
   self : BrowserAudioBackend,
   ctx_id : Int32,
-  node : JsHandle,
-  is_buf_src~ : Bool = false,
+  node : BrowserNodeKind,
 ) -> Int32 {
   match self.contexts.get(ctx_id) {
     None => -1
     Some(slot) => {
       let id = slot.nodes.length()
       slot.nodes.push(node)
-      slot.is_buf_source.push(is_buf_src)
       id
     }
   }
@@ -834,7 +494,7 @@ fn BrowserAudioBackend::get_node(
   self : BrowserAudioBackend,
   ctx_id : Int32,
   node_id : Int32,
-) -> JsHandle? {
+) -> BrowserNodeKind? {
   match self.contexts.get(ctx_id) {
     Some(slot) if node_id >= 0 && node_id < slot.nodes.length() =>
       Some(slot.nodes[node_id])
@@ -847,12 +507,137 @@ fn BrowserAudioBackend::get_param(
   self : BrowserAudioBackend,
   ctx_id : Int32,
   param_id : Int32,
-) -> JsHandle? {
+) -> BrowserParamKind? {
   match self.contexts.get(ctx_id) {
     Some(slot) if param_id >= 0 && param_id < slot.params.length() =>
       Some(slot.params[param_id])
     _ => None
   }
+}
+
+///|
+fn resolve_node_param(
+  node : BrowserNodeKind,
+  name : String,
+) -> BrowserParamKind {
+  let opt : @JsAudio.AudioParam? = match (node, name) {
+    (Gain(n), "gain") => Some(n.gain())
+    (Oscillator(n), "frequency") => Some(n.frequency())
+    (Oscillator(n), "detune") => Some(n.detune())
+    (BufferSource(n), "playbackRate") => Some(n.playback_rate())
+    (BufferSource(n), "detune") => Some(n.detune())
+    (BiquadFilter(n), "frequency") => Some(n.frequency())
+    (BiquadFilter(n), "detune") => Some(n.detune())
+    (BiquadFilter(n), "Q") => Some(n.q())
+    (BiquadFilter(n), "gain") => Some(n.gain())
+    (Delay(n), "delayTime") => Some(n.delay_time())
+    (StereoPanner(n), "pan") => Some(n.pan())
+    (Panner(n), "positionX") => Some(n.position_x())
+    (Panner(n), "positionY") => Some(n.position_y())
+    (Panner(n), "positionZ") => Some(n.position_z())
+    (Panner(n), "orientationX") => Some(n.orientation_x())
+    (Panner(n), "orientationY") => Some(n.orientation_y())
+    (Panner(n), "orientationZ") => Some(n.orientation_z())
+    (Compressor(n), "threshold") => Some(n.threshold())
+    (Compressor(n), "knee") => Some(n.knee())
+    (Compressor(n), "ratio") => Some(n.ratio())
+    (Compressor(n), "attack") => Some(n.attack())
+    (Compressor(n), "release") => Some(n.release())
+    (ConstantSource(a), "offset") => {
+      let raw = a.get("offset")
+      if @JsRuntime.is_nullish(raw) {
+        None
+      } else {
+        Some(@JsRuntime.from_any(raw))
+      }
+    }
+    _ => {
+      let raw = node.as_audio_node().as_any().get(name)
+      if @JsRuntime.is_nullish(raw) {
+        None
+      } else {
+        Some(@JsRuntime.from_any(raw))
+      }
+    }
+  }
+  match opt {
+    Some(p) => Native(p)
+    None => Dummy({ val: 0.0, }, { val: @WebAudio.AutomationRate::ARate, })
+  }
+}
+
+///|
+fn resolve_listener_param(
+  slot : BrowserCtxSlot,
+  name : String,
+) -> BrowserParamKind {
+  let l_any = slot.listener_fallback.listener.as_any()
+  let raw = l_any.get(name)
+  if !@JsRuntime.is_nullish(raw) &&
+    @JsRuntime.js_typeof(raw.get("setValueAtTime")) == "function" {
+    Native(@JsRuntime.from_any(raw))
+  } else {
+    ListenerLegacy(slot.listener_fallback, name)
+  }
+}
+
+///|
+fn doubles_to_js_array(xs : ArrayView[Double]) -> @JsRuntime.Any {
+  let arr = @JsRuntime.new_array()
+  for i = 0; i < xs.length(); i = i + 1 {
+    ignore(arr.call("push", [@JsRuntime.any(xs[i])]))
+  }
+  arr
+}
+
+///|
+fn create_constant_source_any(
+  base : @JsAudio.BaseAudioContext,
+) -> @JsRuntime.Any raise @JsRuntime.JsError {
+  let base_any = base.as_any()
+  if @JsRuntime.js_typeof(base_any.get("createConstantSource")) == "function" {
+    base_any.call_method("createConstantSource", [])
+  } else {
+    let ctor = @JsRuntime.global_this().get("ConstantSourceNode")
+    @JsRuntime.js_new(ctor, [base_any])
+  }
+}
+
+///|
+fn create_iir_filter_any(
+  base : @JsAudio.BaseAudioContext,
+  ff : ArrayView[Double],
+  fb : ArrayView[Double],
+) -> @JsRuntime.Any raise @JsRuntime.JsError {
+  let base_any = base.as_any()
+  let ffa = doubles_to_js_array(ff)
+  let fba = doubles_to_js_array(fb)
+  if @JsRuntime.js_typeof(base_any.get("createIIRFilter")) == "function" {
+    base_any.call_method("createIIRFilter", [ffa, fba])
+  } else {
+    let ctor = @JsRuntime.global_this().get("IIRFilterNode")
+    let opts = @JsRuntime.from_entries([("feedforward", ffa), ("feedback", fba)])
+    @JsRuntime.js_new(ctor, [base_any, opts])
+  }
+}
+
+///|
+fn create_live_js_ctx(
+  sample_rate : Double,
+  channels : Int32,
+) -> @JsAudio.AudioContext raise @WebAudio.AudioError {
+  let ctx = @JsAudio.AudioContext::new(sample_rate~) catch {
+    _ =>
+      @JsAudio.AudioContext::new() catch {
+        err => raise js_err_to_audio_error(err)
+      }
+  }
+  let dest = ctx.destination()
+  let max_ch = dest.max_channel_count()
+  if channels > 0 && channels <= max_ch {
+    dest.set_channel_count(channels)
+  }
+  ctx
 }
 
 ///|
@@ -873,8 +658,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_live_cont
       "Browser Web Audio API is not available",
     )
   }
-  let ctx = js_create_live_ctx(sample_rate, channels)
-  self.register_ctx(ctx)
+  let ctx = create_live_js_ctx(sample_rate, channels)
+  self.register_ctx(Live(ctx))
 }
 
 ///|
@@ -894,8 +679,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_offline_c
       "Invalid OfflineAudioContext parameters",
     )
   }
-  let ctx = js_create_offline_ctx(channels, length, sample_rate)
-  self.register_ctx(ctx)
+  let ctx = @JsAudio.OfflineAudioContext::create(channels, length, sample_rate) catch {
+    err => raise js_err_to_audio_error(err)
+  }
+  self.register_ctx(Offline(ctx))
 }
 
 ///|
@@ -905,7 +692,11 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn destroy_context(
 ) {
   match self.contexts.get(ctx_id) {
     Some(slot) => {
-      js_ctx_set_state(slot.ctx, 2, fn() { () }, fn(_) { () })
+      match slot.kind {
+        Live(c) =>
+          @JsRuntime.run_async(async fn() { c.close() catch { _ => () } })
+        Offline(_) => ()
+      }
       self.contexts.remove(ctx_id)
     }
     None => ()
@@ -918,7 +709,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_sample_r
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => js_ctx_sample_rate(slot.ctx)
+    Some(slot) => slot.base.sample_rate()
     None => 48000.0
   }
 }
@@ -929,7 +720,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_channels
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => js_ctx_channels(slot.ctx)
+    Some(slot) => {
+      let ch = slot.base.destination().channel_count()
+      if ch > 0 {
+        ch
+      } else {
+        2
+      }
+    }
     None => 2
   }
 }
@@ -940,12 +738,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_state(
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) =>
-      match js_ctx_state(slot.ctx) {
-        1 => @WebAudio.AudioContextState::Running
-        2 => @WebAudio.AudioContextState::Closed
-        _ => @WebAudio.AudioContextState::Suspended
-      }
+    Some(slot) => map_ctx_state(slot.base.state_enum())
     None => @WebAudio.AudioContextState::Closed
   }
 }
@@ -956,7 +749,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_current_
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => js_ctx_current_time(slot.ctx)
+    Some(slot) => slot.base.current_time()
     None => 0.0
   }
 }
@@ -967,7 +760,15 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_base_lat
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => js_ctx_base_latency(slot.ctx)
+    Some(slot) =>
+      match slot.kind {
+        Live(c) =>
+          match c.base_latency_opt() {
+            Some(v) => v
+            None => 0.0
+          }
+        Offline(_) => 0.0
+      }
     None => 0.0
   }
 }
@@ -978,7 +779,15 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_output_l
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => js_ctx_output_latency(slot.ctx)
+    Some(slot) =>
+      match slot.kind {
+        Live(c) =>
+          match c.output_latency_opt() {
+            Some(v) => v
+            None => 0.0
+          }
+        Offline(_) => 0.0
+      }
     None => 0.0
   }
 }
@@ -1010,16 +819,23 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_set_stat
 ) {
   match self.contexts.get(ctx_id) {
     None => on_err(@WebAudio.AudioError::InvalidState("Unknown context"))
-    Some(slot) => {
-      let code = match target {
-        @WebAudio.AudioContextState::Suspended => 0
-        @WebAudio.AudioContextState::Running => 1
-        @WebAudio.AudioContextState::Closed => 2
+    Some(slot) =>
+      match slot.kind {
+        Live(c) =>
+          @JsRuntime.run_async(async fn() {
+            try {
+              match target {
+                @WebAudio.AudioContextState::Suspended => c.suspend()
+                @WebAudio.AudioContextState::Running => c.resume_()
+                @WebAudio.AudioContextState::Closed => c.close()
+              }
+              on_ok()
+            } catch {
+              err => on_err(js_err_to_audio_error(err))
+            }
+          })
+        Offline(_) => on_ok()
       }
-      js_ctx_set_state(slot.ctx, code, on_ok, fn(msg) {
-        on_err(@WebAudio.AudioError::InvalidState(msg))
-      })
-    }
   }
 }
 
@@ -1033,18 +849,29 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_start_re
   match self.contexts.get(ctx_id) {
     None => on_err(@WebAudio.AudioError::InvalidState("Unknown context"))
     Some(slot) =>
-      js_ctx_start_rendering(
-        slot.ctx,
-        fn(js_buf) {
-          try {
-            let mbt = js_buf_to_mbt(js_buf)
-            on_ok(mbt)
-          } catch {
-            e => on_err(e)
-          }
-        },
-        fn(msg) { on_err(@WebAudio.AudioError::InvalidState(msg)) },
-      )
+      match slot.kind {
+        Offline(off) =>
+          @JsRuntime.run_async(async fn() {
+            try {
+              let js_buf = off.start_rendering()
+              let mbt = js_buf_to_mbt(js_buf) catch {
+                e => {
+                  on_err(e)
+                  return
+                }
+              }
+              on_ok(mbt)
+            } catch {
+              err => on_err(js_err_to_audio_error(err))
+            }
+          })
+        Live(_) =>
+          on_err(
+            @WebAudio.AudioError::InvalidState(
+              "start_rendering requires an OfflineAudioContext",
+            ),
+          )
+      }
   }
 }
 
@@ -1058,20 +885,23 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_decode_a
 ) {
   match self.contexts.get(ctx_id) {
     None => on_err(@WebAudio.AudioError::InvalidState("Unknown context"))
-    Some(slot) =>
-      js_ctx_decode_audio_data(
-        slot.ctx,
-        data.to_owned(),
-        fn(js_buf) {
-          try {
-            let mbt = js_buf_to_mbt(js_buf)
-            on_ok(mbt)
-          } catch {
-            e => on_err(e)
+    Some(slot) => {
+      let bytes = data.to_owned()
+      @JsRuntime.run_async(async fn() {
+        try {
+          let js_buf = slot.base.decode_audio_bytes(bytes)
+          let mbt = js_buf_to_mbt(js_buf) catch {
+            e => {
+              on_err(e)
+              return
+            }
           }
-        },
-        fn(msg) { on_err(@WebAudio.AudioError::EncodingError(msg)) },
-      )
+          on_ok(mbt)
+        } catch {
+          err => on_err(@WebAudio.AudioError::EncodingError(err.to_string()))
+        }
+      })
+    }
   }
 }
 
@@ -1081,7 +911,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_gain(
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_gain(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_gain() catch { _ => return -1 }
+      self.add_node(ctx_id, Gain(n))
+    }
     None => -1
   }
 }
@@ -1092,7 +925,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_constant_
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_constant_source(slot.ctx))
+    Some(slot) => {
+      let n = create_constant_source_any(slot.base) catch { _ => return -1 }
+      self.add_node(ctx_id, ConstantSource(n))
+    }
     None => -1
   }
 }
@@ -1103,7 +939,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_oscillato
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_oscillator(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_oscillator() catch { _ => return -1 }
+      self.add_node(ctx_id, Oscillator(n))
+    }
     None => -1
   }
 }
@@ -1114,8 +953,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_buffer_so
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) =>
-      self.add_node(ctx_id, js_create_buffer_source(slot.ctx), is_buf_src=true)
+    Some(slot) => {
+      let n = slot.base.create_buffer_source() catch { _ => return -1 }
+      self.add_node(ctx_id, BufferSource(n))
+    }
     None => -1
   }
 }
@@ -1126,7 +967,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_biquad_fi
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_biquad_filter(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_biquad_filter() catch { _ => return -1 }
+      self.add_node(ctx_id, BiquadFilter(n))
+    }
     None => -1
   }
 }
@@ -1146,9 +990,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_iir_filte
           "IIRFilter requires non-empty coefficients",
         )
       }
-      let ffa = FixedArray::makei(ff.length(), fn(i) { ff[i] })
-      let fba = FixedArray::makei(fb.length(), fn(i) { fb[i] })
-      self.add_node(ctx_id, js_create_iir_filter(slot.ctx, ffa, fba))
+      let n = create_iir_filter_any(slot.base, ff, fb) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      self.add_node(ctx_id, IIRFilter(n))
     }
   }
 }
@@ -1167,7 +1012,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_delay(
           "max_delay_time must be in (0, 180)",
         )
       }
-      self.add_node(ctx_id, js_create_delay(slot.ctx, max_delay_time))
+      let n = slot.base.create_delay(max_delay_time~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      self.add_node(ctx_id, Delay(n))
     }
   }
 }
@@ -1178,7 +1026,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_wave_shap
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_wave_shaper(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_wave_shaper() catch { _ => return -1 }
+      self.add_node(ctx_id, WaveShaper(n))
+    }
     None => -1
   }
 }
@@ -1189,7 +1040,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_convolver
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_convolver(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_convolver() catch { _ => return -1 }
+      self.add_node(ctx_id, Convolver(n))
+    }
     None => -1
   }
 }
@@ -1200,7 +1054,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_stereo_pa
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_stereo_panner(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_stereo_panner() catch { _ => return -1 }
+      self.add_node(ctx_id, StereoPanner(n))
+    }
     None => -1
   }
 }
@@ -1211,7 +1068,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_panner(
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_panner(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_panner() catch { _ => return -1 }
+      self.add_node(ctx_id, Panner(n))
+    }
     None => -1
   }
 }
@@ -1222,7 +1082,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_dynamics_
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_compressor(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_dynamics_compressor() catch { _ => return -1 }
+      self.add_node(ctx_id, Compressor(n))
+    }
     None => -1
   }
 }
@@ -1233,7 +1096,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_analyser(
   ctx_id,
 ) {
   match self.contexts.get(ctx_id) {
-    Some(slot) => self.add_node(ctx_id, js_create_analyser(slot.ctx))
+    Some(slot) => {
+      let n = slot.base.create_analyser() catch { _ => return -1 }
+      self.add_node(ctx_id, Analyser(n))
+    }
     None => -1
   }
 }
@@ -1249,10 +1115,13 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_channel_s
     Some(slot) => {
       if number_of_outputs < 1 || number_of_outputs > 32 {
         raise @WebAudio.AudioError::IndexSize(
-          "ChannelSplitter outputs out of range",
+          "ChannelSplitter numberOfOutputs must be in 1..=32",
         )
       }
-      self.add_node(ctx_id, js_create_splitter(slot.ctx, number_of_outputs))
+      let n = slot.base.create_channel_splitter(number_of_outputs~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      self.add_node(ctx_id, Splitter(n))
     }
   }
 }
@@ -1268,10 +1137,13 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn create_channel_m
     Some(slot) => {
       if number_of_inputs < 1 || number_of_inputs > 32 {
         raise @WebAudio.AudioError::IndexSize(
-          "ChannelMerger inputs out of range",
+          "ChannelMerger numberOfInputs must be in 1..=32",
         )
       }
-      self.add_node(ctx_id, js_create_merger(slot.ctx, number_of_inputs))
+      let n = slot.base.create_channel_merger(number_of_inputs~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      self.add_node(ctx_id, Merger(n))
     }
   }
 }
@@ -1286,7 +1158,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn connect_node(
   input,
 ) {
   match (self.get_node(ctx_id, src_id), self.get_node(ctx_id, dst_id)) {
-    (Some(s), Some(d)) => js_connect_node(s, d, output, input)
+    (Some(s), Some(d)) =>
+      ignore(
+        s.as_audio_node().connect(d.as_audio_node(), output~, input~) catch {
+          _ => return
+        },
+      )
     _ => ()
   }
 }
@@ -1300,7 +1177,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn connect_param(
   output,
 ) {
   match (self.get_node(ctx_id, src_id), self.get_param(ctx_id, param_id)) {
-    (Some(s), Some(p)) => js_connect_param(s, p, output)
+    (Some(s), Some(Native(p))) =>
+      s.as_audio_node().connect_audio_param(p, output~) catch {
+        _ => ()
+      }
     _ => ()
   }
 }
@@ -1312,7 +1192,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn disconnect_all(
   src_id,
 ) {
   match self.get_node(ctx_id, src_id) {
-    Some(s) => js_disconnect_all(s)
+    Some(s) => s.as_audio_node().disconnect() catch { _ => () }
     None => ()
   }
 }
@@ -1325,7 +1205,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn disconnect_outpu
   output,
 ) {
   match self.get_node(ctx_id, src_id) {
-    Some(s) => js_disconnect_output(s, output)
+    Some(s) => s.as_audio_node().disconnect_int(output) catch { _ => () }
     None => ()
   }
 }
@@ -1340,7 +1220,16 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn disconnect_node(
   input,
 ) {
   match (self.get_node(ctx_id, src_id), self.get_node(ctx_id, dst_id)) {
-    (Some(s), Some(d)) => js_disconnect_node(s, d, output, input)
+    (Some(s), Some(d)) =>
+      s
+      .as_audio_node()
+      .disconnect_audio_node_destination_node_output(
+        d.as_audio_node(),
+        output,
+        input,
+      ) catch {
+        _ => ()
+      }
     _ => ()
   }
 }
@@ -1354,7 +1243,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn disconnect_param
   output,
 ) {
   match (self.get_node(ctx_id, src_id), self.get_param(ctx_id, param_id)) {
-    (Some(s), Some(p)) => js_disconnect_param(s, p, output)
+    (Some(s), Some(Native(p))) =>
+      s.as_audio_node().disconnect_audio_param_destination_param(p, output) catch {
+        _ => ()
+      }
     _ => ()
   }
 }
@@ -1366,7 +1258,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_channel_cou
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_node_channel_count(n)
+    Some(n) => n.as_audio_node().channel_count()
     None => 2
   }
 }
@@ -1379,10 +1271,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel
   count,
 ) {
   if count < 1 || count > 32 {
-    raise @WebAudio.AudioError::NotSupported("channel_count out of range")
+    raise @WebAudio.AudioError::NotSupported("channelCount must be in 1..=32")
   }
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_node_set_channel_count(n, count)
+    Some(n) => n.as_audio_node().set_channel_count(count)
     None => ()
   }
 }
@@ -1395,14 +1287,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel
   mode,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match mode {
-        @WebAudio.ChannelCountMode::Max => "max"
-        @WebAudio.ChannelCountMode::ClampedMax => "clamped-max"
-        @WebAudio.ChannelCountMode::Explicit => "explicit"
-      }
-      js_node_set_channel_count_mode(n, s)
-    }
+    Some(n) =>
+      n.as_audio_node().set_channel_count_mode(map_chan_mode_to_js(mode))
     None => ()
   }
 }
@@ -1415,13 +1301,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_channel
   interp,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match interp {
-        @WebAudio.ChannelInterpretation::Speakers => "speakers"
-        @WebAudio.ChannelInterpretation::Discrete => "discrete"
-      }
-      js_node_set_channel_interpretation(n, s)
-    }
+    Some(n) =>
+      n
+      .as_audio_node()
+      .set_channel_interpretation(map_chan_interp_to_js(interp))
     None => ()
   }
 }
@@ -1436,13 +1319,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_param_id(
   match self.contexts.get(ctx_id) {
     None => -1
     Some(slot) => {
-      let key = "n:\{node_id}:\{name}"
+      let key = "n:" + node_id.to_string() + ":" + name
       match slot.param_cache.get(key) {
         Some(pid) => pid
         None =>
           if node_id >= 0 && node_id < slot.nodes.length() {
+            let p = resolve_node_param(slot.nodes[node_id], name)
             let pid = slot.params.length()
-            slot.params.push(js_get_node_param(slot.nodes[node_id], name))
+            slot.params.push(p)
             slot.param_cache[key] = pid
             pid
           } else {
@@ -1462,12 +1346,13 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn listener_param_i
   match self.contexts.get(ctx_id) {
     None => -1
     Some(slot) => {
-      let key = "l:\{name}"
+      let key = "l:" + name
       match slot.param_cache.get(key) {
         Some(pid) => pid
         None => {
+          let p = resolve_listener_param(slot, name)
           let pid = slot.params.length()
-          slot.params.push(js_get_listener_param(slot.ctx, name))
+          slot.params.push(p)
           slot.param_cache[key] = pid
           pid
         }
@@ -1483,7 +1368,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_get_value(
   param_id,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => js_param_get_value(p)
+    Some(Native(p)) => p.value()
+    Some(ListenerLegacy(st, name)) => st.get(name)
+    Some(Dummy(v, _)) => v.val
     None => 0.0
   }
 }
@@ -1496,7 +1383,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_set_value(
   value,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => js_param_set_value(p, value)
+    Some(Native(p)) => p.set_value(value)
+    Some(ListenerLegacy(st, name)) => st.set(name, value)
+    Some(Dummy(v, _)) => v.val = value
     None => ()
   }
 }
@@ -1508,12 +1397,13 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_get_automa
   param_id,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) =>
-      if js_param_get_rate(p) == 1 {
-        @WebAudio.AutomationRate::KRate
-      } else {
-        @WebAudio.AutomationRate::ARate
+    Some(Native(p)) =>
+      match p.automation_rate_enum() {
+        Some(r) => map_rate_from_js(r)
+        None => @WebAudio.AutomationRate::ARate
       }
+    Some(ListenerLegacy(_, _)) => @WebAudio.AutomationRate::ARate
+    Some(Dummy(_, r)) => r.val
     None => @WebAudio.AutomationRate::ARate
   }
 }
@@ -1526,14 +1416,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_set_automa
   rate,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) =>
-      js_param_set_rate(
-        p,
-        match rate {
-          @WebAudio.AutomationRate::KRate => 1
-          @WebAudio.AutomationRate::ARate => 0
-        },
-      )
+    Some(Native(p)) => p.set_automation_rate_enum(map_rate_to_js(rate))
+    Some(ListenerLegacy(_, _)) => ()
+    Some(Dummy(_, r)) => r.val = rate
     None => ()
   }
 }
@@ -1547,7 +1432,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_set_value_
   start_time,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => check_js_err(js_param_set_value_at_time(p, value, start_time))
+    Some(Native(p)) =>
+      ignore(
+        p.set_value_at_time(value, start_time) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    Some(ListenerLegacy(st, name)) => st.set(name, value)
+    Some(Dummy(v, _)) => v.val = value
     None => ()
   }
 }
@@ -1561,7 +1453,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_linear_ram
   end_time,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => check_js_err(js_param_linear_ramp(p, value, end_time))
+    Some(Native(p)) =>
+      ignore(
+        p.linear_ramp_to_value_at_time(value, end_time) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    Some(ListenerLegacy(st, name)) => st.set(name, value)
+    Some(Dummy(v, _)) => v.val = value
     None => ()
   }
 }
@@ -1575,7 +1474,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_exponentia
   end_time,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => check_js_err(js_param_exp_ramp(p, value, end_time))
+    Some(Native(p)) =>
+      ignore(
+        p.exponential_ramp_to_value_at_time(value, end_time) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    Some(ListenerLegacy(st, name)) => st.set(name, value)
+    Some(Dummy(v, _)) => v.val = value
     None => ()
   }
 }
@@ -1590,8 +1496,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_set_target
   time_constant,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) =>
-      check_js_err(js_param_set_target(p, target, start_time, time_constant))
+    Some(Native(p)) =>
+      ignore(
+        p.set_target_at_time(target, start_time, time_constant) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    Some(ListenerLegacy(st, name)) => st.set(name, target)
+    Some(Dummy(v, _)) => v.val = target
     None => ()
   }
 }
@@ -1606,10 +1518,24 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_set_value_
   duration,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => {
-      let arr = FixedArray::makei(values.length(), fn(i) { values[i] })
-      check_js_err(js_param_set_curve(p, arr, start_time, duration))
+    Some(Native(p)) => {
+      let f32 = @ArrayBuffer.Float32Array::from_array(values) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      ignore(
+        p.set_value_curve_f32(f32, start_time, duration) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
     }
+    Some(ListenerLegacy(st, name)) =>
+      if values.length() > 0 {
+        st.set(name, values[values.length() - 1])
+      }
+    Some(Dummy(v, _)) =>
+      if values.length() > 0 {
+        v.val = values[values.length() - 1]
+      }
     None => ()
   }
 }
@@ -1622,8 +1548,13 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_cancel_sch
   cancel_time,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => check_js_err(js_param_cancel(p, cancel_time))
-    None => ()
+    Some(Native(p)) =>
+      ignore(
+        p.cancel_scheduled_values(cancel_time) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    _ => ()
   }
 }
 
@@ -1635,8 +1566,23 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn param_cancel_and
   cancel_time,
 ) {
   match self.get_param(ctx_id, param_id) {
-    Some(p) => check_js_err(js_param_cancel_and_hold(p, cancel_time))
-    None => ()
+    Some(Native(p)) => {
+      let p_any = p.as_any()
+      if @JsRuntime.js_typeof(p_any.get("cancelAndHoldAtTime")) == "function" {
+        ignore(
+          p.cancel_and_hold_at_time(cancel_time) catch {
+            err => raise js_err_to_audio_error(err)
+          },
+        )
+      } else {
+        ignore(
+          p.cancel_scheduled_values(cancel_time) catch {
+            err => raise js_err_to_audio_error(err)
+          },
+        )
+      }
+    }
+    _ => ()
   }
 }
 
@@ -1650,17 +1596,30 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn source_start(
   has_duration,
   duration,
 ) {
-  match self.contexts.get(ctx_id) {
-    Some(slot) if node_id >= 0 && node_id < slot.nodes.length() =>
-      check_js_err(
-        js_source_start(
-          slot.nodes[node_id],
-          slot.is_buf_source[node_id],
-          when,
-          offset,
-          has_duration,
-          duration,
-        ),
+  match self.get_node(ctx_id, node_id) {
+    Some(BufferSource(n)) =>
+      if has_duration {
+        n.start(when~, offset~, duration~) catch {
+          err => raise js_err_to_audio_error(err)
+        }
+      } else if offset > 0.0 {
+        n.start(when~, offset~) catch {
+          err => raise js_err_to_audio_error(err)
+        }
+      } else {
+        n.start(when~) catch {
+          err => raise js_err_to_audio_error(err)
+        }
+      }
+    Some(Oscillator(n)) =>
+      n.start(when~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+    Some(ConstantSource(a)) =>
+      ignore(
+        a.call_method("start", [@JsRuntime.any(when)]) catch {
+          err => raise js_err_to_audio_error(err)
+        },
       )
     _ => ()
   }
@@ -1674,8 +1633,21 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn source_stop(
   when,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => check_js_err(js_source_stop(n, when))
-    None => ()
+    Some(BufferSource(n)) =>
+      n.stop(when~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+    Some(Oscillator(n)) =>
+      n.stop(when~) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+    Some(ConstantSource(a)) =>
+      ignore(
+        a.call_method("stop", [@JsRuntime.any(when)]) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    _ => ()
   }
 }
 
@@ -1686,15 +1658,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn osc_get_type(
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      match js_osc_get_type(n) {
-        "square" => @WebAudio.OscillatorType::Square
-        "sawtooth" => @WebAudio.OscillatorType::Sawtooth
-        "triangle" => @WebAudio.OscillatorType::Triangle
-        "custom" => @WebAudio.OscillatorType::Custom
-        _ => @WebAudio.OscillatorType::Sine
+    Some(Oscillator(n)) =>
+      match n.oscillator_type() {
+        Some(t) => map_osc_from_js(t)
+        None => @WebAudio.OscillatorType::Sine
       }
-    None => @WebAudio.OscillatorType::Sine
+    _ => @WebAudio.OscillatorType::Sine
   }
 }
 
@@ -1706,17 +1675,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn osc_set_type(
   osc_type,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match osc_type {
-        @WebAudio.OscillatorType::Sine => "sine"
-        @WebAudio.OscillatorType::Square => "square"
-        @WebAudio.OscillatorType::Sawtooth => "sawtooth"
-        @WebAudio.OscillatorType::Triangle => "triangle"
-        @WebAudio.OscillatorType::Custom => return
-      }
-      js_osc_set_type(n, s)
-    }
-    None => ()
+    Some(Oscillator(n)) => n.set_oscillator_type(map_osc_to_js(osc_type))
+    _ => ()
   }
 }
 
@@ -1727,21 +1687,24 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn osc_set_periodic
   node_id,
   wave,
 ) {
-  match self.contexts.get(ctx_id) {
-    Some(slot) if node_id >= 0 && node_id < slot.nodes.length() => {
-      let rv = wave.real()
-      let iv = wave.imag()
-      let ra = FixedArray::makei(rv.length(), fn(i) { rv[i] })
-      let ia = FixedArray::makei(iv.length(), fn(i) { iv[i] })
-      check_js_err(
-        js_osc_set_periodic_wave(
-          slot.ctx,
-          slot.nodes[node_id],
-          ra,
-          ia,
-          wave.disable_normalization(),
-        ),
-      )
+  match (self.contexts.get(ctx_id), self.get_node(ctx_id, node_id)) {
+    (Some(slot), Some(Oscillator(n))) => {
+      let r_f32 = @ArrayBuffer.Float32Array::from_array(wave.real()) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      let i_f32 = @ArrayBuffer.Float32Array::from_array(wave.imag()) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      let pw = slot.base.create_periodic_wave_f32(
+        r_f32,
+        i_f32,
+        disable_normalization=wave.disable_normalization(),
+      ) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      n.set_periodic_wave(pw) catch {
+        err => raise js_err_to_audio_error(err)
+      }
     }
     _ => ()
   }
@@ -1754,17 +1717,25 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_set_buffer(
   node_id,
   buffer,
 ) {
-  match self.contexts.get(ctx_id) {
-    Some(slot) if node_id >= 0 && node_id < slot.nodes.length() =>
+  match (self.contexts.get(ctx_id), self.get_node(ctx_id, node_id)) {
+    (Some(slot), Some(node)) =>
       match buffer {
-        None => {
-          js_node_clear_buffer(slot.nodes[node_id])
-          slot.node_buffers.remove(node_id)
+        Some(b) => {
+          let js_b = mbt_buf_to_js(slot.base, b)
+          slot.node_buffers[node_id] = b
+          match node {
+            BufferSource(n) => n.set_buffer(js_b)
+            Convolver(n) => n.set_buffer(js_b)
+            _ => ()
+          }
         }
-        Some(buf) => {
-          let js_buf = mbt_buf_to_js(slot.ctx, buf)
-          js_node_set_buffer(slot.nodes[node_id], js_buf)
-          slot.node_buffers[node_id] = buf
+        None => {
+          slot.node_buffers.remove(node_id)
+          match node {
+            BufferSource(n) => n.set_buffer_opt(None)
+            Convolver(n) => n.set_buffer_opt(None)
+            _ => ()
+          }
         }
       }
     _ => ()
@@ -1790,8 +1761,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_ge
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_get_loop(n)
-    None => false
+    Some(BufferSource(n)) => n.is_looping()
+    _ => false
   }
 }
 
@@ -1803,8 +1774,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_se
   enabled,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_set_loop(n, enabled)
-    None => ()
+    Some(BufferSource(n)) => n.set_looping(enabled)
+    _ => ()
   }
 }
 
@@ -1815,8 +1786,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_ge
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_get_loop_start(n)
-    None => 0.0
+    Some(BufferSource(n)) => n.loop_start()
+    _ => 0.0
   }
 }
 
@@ -1828,8 +1799,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_se
   sec,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_set_loop_start(n, sec)
-    None => ()
+    Some(BufferSource(n)) => n.set_loop_start(sec)
+    _ => ()
   }
 }
 
@@ -1840,8 +1811,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_ge
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_get_loop_end(n)
-    None => 0.0
+    Some(BufferSource(n)) => n.loop_end()
+    _ => 0.0
   }
 }
 
@@ -1853,8 +1824,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn buffer_source_se
   sec,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_bufsrc_set_loop_end(n, sec)
-    None => ()
+    Some(BufferSource(n)) => n.set_loop_end(sec)
+    _ => ()
   }
 }
 
@@ -1865,18 +1836,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn biquad_get_type(
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      match js_biquad_get_type(n) {
-        "highpass" => @WebAudio.BiquadFilterType::Highpass
-        "bandpass" => @WebAudio.BiquadFilterType::Bandpass
-        "lowshelf" => @WebAudio.BiquadFilterType::Lowshelf
-        "highshelf" => @WebAudio.BiquadFilterType::Highshelf
-        "peaking" => @WebAudio.BiquadFilterType::Peaking
-        "notch" => @WebAudio.BiquadFilterType::Notch
-        "allpass" => @WebAudio.BiquadFilterType::Allpass
-        _ => @WebAudio.BiquadFilterType::Lowpass
+    Some(BiquadFilter(n)) =>
+      match n.filter_type() {
+        Some(t) => map_biquad_from_js(t)
+        None => @WebAudio.BiquadFilterType::Lowpass
       }
-    None => @WebAudio.BiquadFilterType::Lowpass
+    _ => @WebAudio.BiquadFilterType::Lowpass
   }
 }
 
@@ -1888,20 +1853,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn biquad_set_type(
   ty,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match ty {
-        @WebAudio.BiquadFilterType::Lowpass => "lowpass"
-        @WebAudio.BiquadFilterType::Highpass => "highpass"
-        @WebAudio.BiquadFilterType::Bandpass => "bandpass"
-        @WebAudio.BiquadFilterType::Lowshelf => "lowshelf"
-        @WebAudio.BiquadFilterType::Highshelf => "highshelf"
-        @WebAudio.BiquadFilterType::Peaking => "peaking"
-        @WebAudio.BiquadFilterType::Notch => "notch"
-        @WebAudio.BiquadFilterType::Allpass => "allpass"
-      }
-      js_biquad_set_type(n, s)
-    }
-    None => ()
+    Some(BiquadFilter(n)) => n.set_filter_type(map_biquad_to_js(ty))
+    _ => ()
   }
 }
 
@@ -1914,16 +1867,47 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn filter_get_frequ
   mag_out,
   phase_out,
 ) {
-  if freq_hz.length() != mag_out.length() ||
-    freq_hz.length() != phase_out.length() {
+  let len = freq_hz.length()
+  if mag_out.length() < len || phase_out.length() < len {
     raise @WebAudio.AudioError::InvalidAccess(
-      "frequency_response arrays must have equal length",
+      "frequency response output arrays are smaller than frequency_hz",
     )
   }
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let f = FixedArray::makei(freq_hz.length(), fn(i) { freq_hz[i] })
-      check_js_err(js_filter_get_freq_resp(n, f, mag_out, phase_out))
+    Some(node) => {
+      let f_arr = @ArrayBuffer.Float32Array::new(len) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      let m_arr = @ArrayBuffer.Float32Array::new(len) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      let p_arr = @ArrayBuffer.Float32Array::new(len) catch {
+        err => raise js_err_to_audio_error(err)
+      }
+      for i = 0; i < len; i = i + 1 {
+        f_arr.set(i, freq_hz[i].to_double())
+      }
+      match node {
+        BiquadFilter(n) =>
+          n.get_frequency_response_f32(f_arr, m_arr, p_arr) catch {
+            err => raise js_err_to_audio_error(err)
+          }
+        IIRFilter(a) =>
+          ignore(
+            a.call_method("getFrequencyResponse", [
+              f_arr.as_any(),
+              m_arr.as_any(),
+              p_arr.as_any(),
+            ]) catch {
+              err => raise js_err_to_audio_error(err)
+            },
+          )
+        _ => return
+      }
+      for i = 0; i < len; i = i + 1 {
+        mag_out[i] = Float::from_double(m_arr.get(i))
+        phase_out[i] = Float::from_double(p_arr.get(i))
+      }
     }
     None => ()
   }
@@ -1937,15 +1921,25 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn wave_shaper_set_
   curve,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
+    Some(WaveShaper(n)) =>
       match curve {
-        None => js_ws_clear_curve(n)
-        Some(v) => {
-          let arr = FixedArray::makei(v.length(), fn(i) { v[i] })
-          check_js_err(js_ws_set_curve(n, arr))
+        Some(c) => {
+          if c.length() < 2 {
+            raise @WebAudio.AudioError::InvalidState(
+              "WaveShaper curve length must be >= 2",
+            )
+          }
+          let f32 = @ArrayBuffer.Float32Array::new(c.length()) catch {
+            err => raise js_err_to_audio_error(err)
+          }
+          for i = 0; i < c.length(); i = i + 1 {
+            f32.set(i, c[i].to_double())
+          }
+          n.set_curve_f32(Some(f32))
         }
+        None => n.set_curve_f32(None)
       }
-    None => ()
+    _ => ()
   }
 }
 
@@ -1956,13 +1950,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn wave_shaper_get_
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      match js_ws_get_oversample(n) {
-        "2x" => @WebAudio.OverSampleType::TwoX
-        "4x" => @WebAudio.OverSampleType::FourX
-        _ => @WebAudio.OverSampleType::None_
+    Some(WaveShaper(n)) =>
+      match n.oversample() {
+        Some(m) => map_oversample_from_js(m)
+        None => @WebAudio.OverSampleType::None_
       }
-    None => @WebAudio.OverSampleType::None_
+    _ => @WebAudio.OverSampleType::None_
   }
 }
 
@@ -1974,15 +1967,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn wave_shaper_set_
   mode,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match mode {
-        @WebAudio.OverSampleType::None_ => "none"
-        @WebAudio.OverSampleType::TwoX => "2x"
-        @WebAudio.OverSampleType::FourX => "4x"
-      }
-      js_ws_set_oversample(n, s)
-    }
-    None => ()
+    Some(WaveShaper(n)) => n.set_oversample(map_oversample_to_js(mode))
+    _ => ()
   }
 }
 
@@ -1993,8 +1979,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn convolver_get_no
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_conv_get_normalize(n)
-    None => true
+    Some(Convolver(n)) => n.normalize()
+    _ => true
   }
 }
 
@@ -2006,8 +1992,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn convolver_set_no
   normalize,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_conv_set_normalize(n, normalize)
-    None => ()
+    Some(Convolver(n)) => n.set_normalize(normalize)
+    _ => ()
   }
 }
 
@@ -2018,12 +2004,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_get_panni
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      match js_panner_get_model(n) {
-        "HRTF" => @WebAudio.PanningModelType::HRTF
-        _ => @WebAudio.PanningModelType::Equalpower
+    Some(Panner(n)) =>
+      match n.panning_model() {
+        Some(m) => map_panning_from_js(m)
+        None => @WebAudio.PanningModelType::Equalpower
       }
-    None => @WebAudio.PanningModelType::Equalpower
+    _ => @WebAudio.PanningModelType::Equalpower
   }
 }
 
@@ -2035,14 +2021,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_set_panni
   model,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match model {
-        @WebAudio.PanningModelType::Equalpower => "equalpower"
-        @WebAudio.PanningModelType::HRTF => "HRTF"
-      }
-      js_panner_set_model(n, s)
-    }
-    None => ()
+    Some(Panner(n)) => n.set_panning_model(map_panning_to_js(model))
+    _ => ()
   }
 }
 
@@ -2053,13 +2033,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_get_dista
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      match js_panner_get_dist_model(n) {
-        "linear" => @WebAudio.DistanceModelType::Linear
-        "exponential" => @WebAudio.DistanceModelType::Exponential
-        _ => @WebAudio.DistanceModelType::Inverse
+    Some(Panner(n)) =>
+      match n.distance_model() {
+        Some(m) => map_distance_from_js(m)
+        None => @WebAudio.DistanceModelType::Inverse
       }
-    None => @WebAudio.DistanceModelType::Inverse
+    _ => @WebAudio.DistanceModelType::Inverse
   }
 }
 
@@ -2071,15 +2050,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_set_dista
   model,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => {
-      let s = match model {
-        @WebAudio.DistanceModelType::Linear => "linear"
-        @WebAudio.DistanceModelType::Inverse => "inverse"
-        @WebAudio.DistanceModelType::Exponential => "exponential"
-      }
-      js_panner_set_dist_model(n, s)
-    }
-    None => ()
+    Some(Panner(n)) => n.set_distance_model(map_distance_to_js(model))
+    _ => ()
   }
 }
 
@@ -2091,8 +2063,17 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_get_scala
   prop,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_panner_get_scalar(n, prop)
-    None => 0.0
+    Some(Panner(n)) =>
+      match prop {
+        "refDistance" => n.ref_distance()
+        "maxDistance" => n.max_distance()
+        "rolloffFactor" => n.rolloff_factor()
+        "coneInnerAngle" => n.cone_inner_angle()
+        "coneOuterAngle" => n.cone_outer_angle()
+        "coneOuterGain" => n.cone_outer_gain()
+        _ => 0.0
+      }
+    _ => 0.0
   }
 }
 
@@ -2105,8 +2086,39 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn panner_set_scala
   value,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => check_js_err(js_panner_set_scalar(n, prop, value))
-    None => ()
+    Some(Panner(n)) =>
+      match prop {
+        "refDistance" => {
+          if value < 0.0 {
+            raise @WebAudio.AudioError::RangeError("refDistance must be >= 0")
+          }
+          n.set_ref_distance(value)
+        }
+        "maxDistance" => {
+          if value <= 0.0 {
+            raise @WebAudio.AudioError::RangeError("maxDistance must be > 0")
+          }
+          n.set_max_distance(value)
+        }
+        "rolloffFactor" => {
+          if value < 0.0 {
+            raise @WebAudio.AudioError::RangeError("rolloffFactor must be >= 0")
+          }
+          n.set_rolloff_factor(value)
+        }
+        "coneInnerAngle" => n.set_cone_inner_angle(value)
+        "coneOuterAngle" => n.set_cone_outer_angle(value)
+        "coneOuterGain" => {
+          if value < 0.0 || value > 1.0 {
+            raise @WebAudio.AudioError::InvalidState(
+              "coneOuterGain must be in 0..=1",
+            )
+          }
+          n.set_cone_outer_gain(value)
+        }
+        _ => ()
+      }
+    _ => ()
   }
 }
 
@@ -2117,8 +2129,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn compressor_reduc
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_comp_reduction(n)
-    None => 0.0
+    Some(Compressor(n)) => n.reduction()
+    _ => 0.0
   }
 }
 
@@ -2129,8 +2141,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_fft
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_get_int(n, "fftSize")
-    None => 2048
+    Some(Analyser(n)) => n.fft_size()
+    _ => 2048
   }
 }
 
@@ -2141,9 +2153,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_set_fft
   node_id,
   size,
 ) {
+  if size < 32 || size > 32768 || (size & (size - 1)) != 0 {
+    raise @WebAudio.AudioError::IndexSize(
+      "AnalyserNode fftSize must be a power of 2 in 32..=32768",
+    )
+  }
   match self.get_node(ctx_id, node_id) {
-    Some(n) => check_js_err(js_analyser_set_int(n, "fftSize", size))
-    None => ()
+    Some(Analyser(n)) => n.set_fft_size(size)
+    _ => ()
   }
 }
 
@@ -2154,8 +2171,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_min
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_get_num(n, "minDecibels")
-    None => -100.0
+    Some(Analyser(n)) => n.min_decibels()
+    _ => -100.0
   }
 }
 
@@ -2167,8 +2184,15 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_set_min
   value,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => check_js_err(js_analyser_set_num(n, "minDecibels", value))
-    None => ()
+    Some(Analyser(n)) => {
+      if value >= n.max_decibels() {
+        raise @WebAudio.AudioError::IndexSize(
+          "minDecibels must be < maxDecibels",
+        )
+      }
+      n.set_min_decibels(value)
+    }
+    _ => ()
   }
 }
 
@@ -2179,8 +2203,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_max
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_get_num(n, "maxDecibels")
-    None => -30.0
+    Some(Analyser(n)) => n.max_decibels()
+    _ => -30.0
   }
 }
 
@@ -2192,8 +2216,15 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_set_max
   value,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => check_js_err(js_analyser_set_num(n, "maxDecibels", value))
-    None => ()
+    Some(Analyser(n)) => {
+      if value <= n.min_decibels() {
+        raise @WebAudio.AudioError::IndexSize(
+          "maxDecibels must be > minDecibels",
+        )
+      }
+      n.set_max_decibels(value)
+    }
+    _ => ()
   }
 }
 
@@ -2204,8 +2235,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_smo
   node_id,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_get_num(n, "smoothingTimeConstant")
-    None => 0.8
+    Some(Analyser(n)) => n.smoothing_time_constant()
+    _ => 0.8
   }
 }
 
@@ -2216,10 +2247,14 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_set_smo
   node_id,
   value,
 ) {
+  if value < 0.0 || value > 1.0 {
+    raise @WebAudio.AudioError::IndexSize(
+      "smoothingTimeConstant must be in 0..=1",
+    )
+  }
   match self.get_node(ctx_id, node_id) {
-    Some(n) =>
-      check_js_err(js_analyser_set_num(n, "smoothingTimeConstant", value))
-    None => ()
+    Some(Analyser(n)) => n.set_smoothing_time_constant(value)
+    _ => ()
   }
 }
 
@@ -2231,8 +2266,11 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_flo
   out,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_float_time(n, out)
-    None => ()
+    Some(Analyser(n)) =>
+      n.get_float_time_domain_data_floats(out) catch {
+        _ => ()
+      }
+    _ => ()
   }
 }
 
@@ -2244,8 +2282,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_byt
   out,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_byte_time(n, out)
-    None => ()
+    Some(Analyser(n)) => n.get_byte_time_domain_data(out) catch { _ => () }
+    _ => ()
   }
 }
 
@@ -2257,8 +2295,11 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_flo
   out,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_float_freq(n, out)
-    None => ()
+    Some(Analyser(n)) =>
+      n.get_float_frequency_data_floats(out) catch {
+        _ => ()
+      }
+    _ => ()
   }
 }
 
@@ -2270,8 +2311,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_byt
   out,
 ) {
   match self.get_node(ctx_id, node_id) {
-    Some(n) => js_analyser_byte_freq(n, out)
-    None => ()
+    Some(Analyser(n)) => n.get_byte_frequency_data(out) catch { _ => () }
+    _ => ()
   }
 }
 
@@ -2280,127 +2321,141 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn analyser_get_byt
 // ============================================================================
 
 ///|
-extern "js" fn js_open_pcm_stream(
-  sample_rate : Double,
-  channels : Int32,
-  frames_per_buffer : Int32,
-) -> JsHandle =
-  #|(sr, ch, fpb) => {
-  #|  const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-  #|  if (typeof Ctor !== 'function') throw new Error('AudioContext not available');
-  #|  let ctx;
-  #|  try { ctx = new Ctor({ sampleRate: sr }); } catch (_) { ctx = new Ctor(); }
-  #|  const cap = Math.max(fpb * 16, 16384);
-  #|  const ring = new Float32Array(cap * ch);
-  #|  let rPos = 0, wPos = 0, closed = false;
-  #|  let proc = null;
-  #|  if (typeof ctx.createScriptProcessor === 'function') {
-  #|    const bsz = 1024;
-  #|    proc = ctx.createScriptProcessor(bsz, 0, ch);
-  #|    proc.onaudioprocess = (ev) => {
-  #|      const out = ev.outputBuffer;
-  #|      const n = out.length;
-  #|      for (let i = 0; i < n; i++) {
-  #|        if (rPos < wPos && !closed) {
-  #|          const base = (rPos % cap) * ch;
-  #|          for (let c = 0; c < ch; c++) out.getChannelData(c)[i] = ring[base + c];
-  #|          rPos++;
-  #|        } else {
-  #|          for (let c = 0; c < ch; c++) out.getChannelData(c)[i] = 0;
-  #|        }
-  #|      }
-  #|    };
-  #|    proc.connect(ctx.destination);
-  #|  }
-  #|  return {
-  #|    ctx, ch, cap, ring, proc,
-  #|    get queued() { return wPos - rPos; },
-  #|    pushBytes(bytes) {
-  #|      if (closed) return 0;
-  #|      const fb = ch * 4;
-  #|      const frames = (bytes.length / fb) | 0;
-  #|      const free = cap - (wPos - rPos);
-  #|      const n = Math.min(frames, free);
-  #|      const dv = new DataView(bytes.buffer || new Uint8Array(bytes).buffer, bytes.byteOffset || 0, bytes.length);
-  #|      for (let i = 0; i < n; i++) {
-  #|        const base = (wPos % cap) * ch;
-  #|        for (let c = 0; c < ch; c++) {
-  #|          ring[base + c] = dv.getFloat32((i * ch + c) * 4, true);
-  #|        }
-  #|        wPos++;
-  #|      }
-  #|      return n;
-  #|    },
-  #|    start() { if (typeof ctx.resume === 'function') ctx.resume(); },
-  #|    suspend() { if (typeof ctx.suspend === 'function') ctx.suspend(); },
-  #|    close() {
-  #|      closed = true;
-  #|      if (proc) { try { proc.disconnect(); } catch (_) {} }
-  #|      if (typeof ctx.close === 'function') ctx.close();
-  #|    }
-  #|  };
-  #|}
-
-///|
-extern "js" fn js_pcm_stream_start(s : JsHandle) -> Unit =
-  #|(s) => s.start()
-
-///|
-extern "js" fn js_pcm_stream_suspend(s : JsHandle) -> Unit =
-  #|(s) => s.suspend()
-
-///|
-extern "js" fn js_pcm_stream_close(s : JsHandle) -> Unit =
-  #|(s) => s.close()
-
-///|
-extern "js" fn js_pcm_stream_push(s : JsHandle, data : Bytes) -> Int32 =
-  #|(s, data) => s.pushBytes(data)
-
-///|
-extern "js" fn js_pcm_stream_avail(s : JsHandle) -> Int32 =
-  #|(s) => Math.max(0, s.cap - s.queued) | 0
-
-///|
-extern "js" fn js_pcm_stream_time(s : JsHandle) -> Double =
-  #|(s) => Number((s.ctx && s.ctx.currentTime) || 0)
-
-///|
-extern "js" fn js_pcm_stream_latency(s : JsHandle) -> Double =
-  #|(s) => Number((s.ctx && (s.ctx.outputLatency || s.ctx.baseLatency)) || 0.02)
+priv struct BrowserPcmRing {
+  channels : Int32
+  cap : Int32
+  ring : FixedArray[Float]
+  mut r_pos : Int32
+  mut w_pos : Int32
+  mut closed : Bool
+}
 
 ///|
 /// Browser live PCM stream handle implementing `@WebAudio.AudioOutputStreamHandle`.
 pub struct BrowserAudioOutputStream {
-  priv handle : JsHandle
+  priv ctx : @JsAudio.AudioContext
+  priv proc : @JsRuntime.Any?
+  priv state : BrowserPcmRing
+}
+
+///|
+fn open_browser_pcm_stream(
+  sample_rate : Double,
+  channels : Int32,
+  frames_per_buffer : Int32,
+) -> BrowserAudioOutputStream raise @WebAudio.AudioError {
+  let ctx = create_live_js_ctx(sample_rate, channels)
+  let ch = if channels < 1 { 2 } else { channels }
+  let cap = if frames_per_buffer * 16 > 16384 {
+    frames_per_buffer * 16
+  } else {
+    16384
+  }
+  let state : BrowserPcmRing = {
+    channels: ch,
+    cap,
+    ring: FixedArray::make(cap * ch, Float::from_double(0.0)),
+    r_pos: 0,
+    w_pos: 0,
+    closed: false,
+  }
+  let ctx_any = ctx.as_any()
+  let proc : @JsRuntime.Any? = if @JsRuntime.js_typeof(
+      ctx_any.get("createScriptProcessor"),
+    ) ==
+    "function" {
+    let p = ctx_any.call_method("createScriptProcessor", [
+      @JsRuntime.any(1024),
+      @JsRuntime.any(0),
+      @JsRuntime.any(ch),
+    ]) catch {
+      _ => @JsRuntime.undefined()
+    }
+    if !@JsRuntime.is_nullish(p) {
+      let on_proc = @JsRuntime.from_fn1(fn(ev : @JsRuntime.Any) {
+        let out_any = ev.get("outputBuffer")
+        if @JsRuntime.is_nullish(out_any) {
+          return
+        }
+        let out : @JsAudio.AudioBuffer = @JsRuntime.from_any(out_any)
+        let n = out.length()
+        let out_ch = out.number_of_channels()
+        let ch_data : Array[@ArrayBuffer.Float32Array] = []
+        for c = 0; c < out_ch; c = c + 1 {
+          let arr = out.get_channel_data(c) catch { _ => return }
+          ch_data.push(arr)
+        }
+        for i = 0; i < n; i = i + 1 {
+          if state.r_pos < state.w_pos && !state.closed {
+            let base = state.r_pos % state.cap * state.channels
+            for c = 0; c < out_ch; c = c + 1 {
+              let sample = if c < state.channels {
+                state.ring[base + c].to_double()
+              } else {
+                0.0
+              }
+              ch_data[c].set(i, sample)
+            }
+            state.r_pos += 1
+          } else {
+            for c = 0; c < out_ch; c = c + 1 {
+              ch_data[c].set(i, 0.0)
+            }
+          }
+        }
+      })
+      p.set("onaudioprocess", on_proc)
+      ignore(
+        p.call_method("connect", [ctx.destination().as_any()]) catch {
+          _ => @JsRuntime.undefined()
+        },
+      )
+      Some(p)
+    } else {
+      None
+    }
+  } else {
+    None
+  }
+  { ctx, proc, state, }
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn start(
   self,
 ) {
-  js_pcm_stream_start(self.handle)
+  @JsRuntime.run_async(async fn() { self.ctx.resume_() catch { _ => () } })
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn suspend(
   self,
 ) {
-  js_pcm_stream_suspend(self.handle)
+  @JsRuntime.run_async(async fn() { self.ctx.suspend() catch { _ => () } })
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn resume_(
   self,
 ) {
-  js_pcm_stream_start(self.handle)
+  @JsRuntime.run_async(async fn() { self.ctx.resume_() catch { _ => () } })
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn close(
   self,
 ) {
-  js_pcm_stream_close(self.handle)
+  self.state.closed = true
+  match self.proc {
+    Some(p) =>
+      ignore(
+        p.call_method("disconnect", []) catch {
+          _ => @JsRuntime.undefined()
+        },
+      )
+    None => ()
+  }
+  @JsRuntime.run_async(async fn() { self.ctx.close() catch { _ => () } })
 }
 
 ///|
@@ -2408,28 +2463,64 @@ pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn 
   self,
   pcm_le,
 ) {
-  js_pcm_stream_push(self.handle, pcm_le.to_owned())
+  if self.state.closed || self.state.channels <= 0 {
+    return 0
+  }
+  let ch = self.state.channels
+  let frame_bytes = ch * 4
+  let frames = pcm_le.length() / frame_bytes
+  let queued = self.state.w_pos - self.state.r_pos
+  let free = self.state.cap - queued
+  let n = if frames < free { frames } else { free }
+  for i = 0; i < n; i = i + 1 {
+    let base = self.state.w_pos % self.state.cap * ch
+    for c = 0; c < ch; c = c + 1 {
+      let off = (i * ch + c) * 4
+      let bits = pcm_le[off].to_uint() |
+        (pcm_le[off + 1].to_uint() << 8) |
+        (pcm_le[off + 2].to_uint() << 16) |
+        (pcm_le[off + 3].to_uint() << 24)
+      self.state.ring[base + c] = Float::reinterpret_from_uint(bits)
+    }
+    self.state.w_pos += 1
+  }
+  n
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn available_write_frames(
   self,
 ) {
-  js_pcm_stream_avail(self.handle)
+  if self.state.closed {
+    return 0
+  }
+  let free = self.state.cap - (self.state.w_pos - self.state.r_pos)
+  if free > 0 {
+    free
+  } else {
+    0
+  }
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn current_time_seconds(
   self,
 ) {
-  js_pcm_stream_time(self.handle)
+  self.ctx.current_time()
 }
 
 ///|
 pub impl @WebAudio.AudioOutputStreamHandle for BrowserAudioOutputStream with fn output_latency_seconds(
   self,
 ) {
-  js_pcm_stream_latency(self.handle)
+  match self.ctx.output_latency_opt() {
+    Some(v) if v > 0.0 => v
+    _ =>
+      match self.ctx.base_latency_opt() {
+        Some(v) if v > 0.0 => v
+        _ => 0.02
+      }
+  }
 }
 
 ///|
@@ -2468,5 +2559,5 @@ pub impl @WebAudio.AudioOutputDriver for BrowserAudioOutputDriver with fn open_s
       "Browser Web Audio API is not available",
     )
   }
-  { handle: js_open_pcm_stream(sample_rate, channels, frames_per_buffer), }
+  open_browser_pcm_stream(sample_rate, channels, frames_per_buffer)
 }

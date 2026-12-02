@@ -1,6 +1,6 @@
 # webaudio (`mbt-webaudio`)
 
-Unified W3C Web Audio 1.1 API, pure-MoonBit 128-frame DSP engine, PCM/WAV codecs, and multi-platform runtime for MoonBit (`opraying/webaudio`): zero-FFI `native+js` `WebAudio/` & `WebAudioPcm/`, native hardware `WebAudioNative/` (`AudioUnit` / PulseAudio / ALSA / WASAPI / AAudio), and browser `WebAudioBrowser/` (`js` over `opraying/js/WebAudio`).
+Pure-MoonBit W3C Web Audio 1.1 API, 128-frame DSP engine, PCM/WAV codecs, and multi-platform runtime (`opraying/webaudio`) with **zero custom FFI**: zero `.c`/`.h`/`.m`/`.mm` files, zero `prebuild.mbtx`, and zero `extern "C"` / `extern "js"` in non-test `.mbt` files. Every platform hardware backend is a thin pure-MoonBit package delegating directly to `opraying/objc2`, `opraying/linux`, `opraying/win32`, `opraying/jni`, and `opraying/js`.
 
 ## Layout
 
@@ -8,19 +8,23 @@ Unified W3C Web Audio 1.1 API, pure-MoonBit 128-frame DSP engine, PCM/WAV codecs
 | --- | --- |
 | `WebAudio/` | Zero-FFI `native+js` W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, 16 standard nodes, `AudioParam`, `AudioBuffer`, `PeriodicWave`, `AudioListener`), `AudioBackend`, 128-frame DSP engine `AudioGraph`, `AudioOutputDriver`, `AudioSessionRegistry`, `AudioHost` |
 | `WebAudioPcm/` | Zero-FFI `native+js` RIFF/WAVE PCM codecs (`decode_wav`, `encode_wav_pcm16`, `encode_wav_f32`), `WavPlayer`, `AudioCuePort` |
-| `WebAudioNative/` | Lock-free SPSC hardware PCM stream (`pcm_native.c`), `NativeAudioDriver`, `NativeAudioBackend` (`native`) |
-| `WebAudioBrowser/` | `BrowserAudioBackend` and `BrowserAudioOutputDriver` over browser `window.AudioContext` / `OfflineAudioContext` (`js` over `opraying/js`) |
+| `WebAudioApple/` | Pure-MoonBit Apple CoreAudio backend (`AppleAudioStream`, `AppleAudioDriver`, `AppleAudioBackend`) over `opraying/objc2/AudioToolbox` (`native`) |
+| `WebAudioLinux/` | Pure-MoonBit Linux PulseAudio/ALSA backend (`LinuxAudioStream`, `LinuxAudioDriver`, `LinuxAudioBackend`) over `opraying/linux/Audio` (`native`) |
+| `WebAudioWin32/` | Pure-MoonBit Windows WASAPI backend (`Win32AudioStream`, `Win32AudioDriver`, `Win32AudioBackend`) over `opraying/win32/Audioclient` (`native`) |
+| `WebAudioAndroid/` | Pure-MoonBit Android AAudio/AudioTrack backend (`AndroidAudioStream`, `AndroidAudioDriver`, `AndroidAudioBackend`) over `opraying/jni/AndroidMedia` (`native`) |
+| `WebAudioBrowser/` | Pure-MoonBit browser `AudioContext` / `OfflineAudioContext` backend (`BrowserAudioBackend`, `BrowserAudioOutputDriver`) over typed `opraying/js/WebAudio` (`js`) |
 | `examples/`, `tests/` | `examples/hello`; isolated multi-platform real-hardware & browser W3C conformance suites (`tests/{conformance,js_e2e_client,apple_e2e,linux_e2e,win32_e2e,android_e2e}`) |
 | `scripts/` | `webaudio-build.sh`, `ci.sh`, `check-tree.sh`, `check-fmt.sh`, `check-mbt-idioms.mjs`, `pack-sdk.sh`, `test-sdk-consumer.sh`, `test-platform-e2e.sh`, `api-snapshot.sh`, `new-app.sh` |
 | `BUILD.md`, `README.md` | Build, hardware backend, and multi-platform E2E cookbook |
 
 ## Invariants
 
-- **Strict target isolation**: `WebAudio/` and `WebAudioPcm/` are zero-FFI `native+js`; `WebAudioNative/` is `native`; `WebAudioBrowser/` is `js`.
+- **Zero custom FFI**: Zero `.c`/`.h`/`.m`/`.mm` files, zero `prebuild.mbtx`, and zero `extern "C"` / `extern "js"` in any non-test `.mbt` file (`scripts/check-tree.sh` enforces this). All OS audio FFI lives strictly in `opraying/objc2`, `opraying/linux`, `opraying/win32`, `opraying/jni`, and `opraying/js`.
+- **Strict target isolation**: `WebAudio/` and `WebAudioPcm/` are `native+js`; `WebAudioApple/`, `WebAudioLinux/`, `WebAudioWin32/`, `WebAudioAndroid/` are `native`; `WebAudioBrowser/` is `js`.
+- **`MBT_TARGET` coexistence**: Platform prebuild scripts in `opraying/{objc2,linux,win32,jni}` honor `MBT_TARGET` (`macos`, `ios-sim`, `linux`, `windows`, `android`, `js`). `./scripts/webaudio-build.sh` sets `MBT_TARGET` automatically for host checks and tests.
 - **Consumer neutrality & tree hygiene**: Zero consumer-specific names; zero tracked `.ts`/`.js`/`.mts`/`.cjs` outside `scripts/` (`check-tree.sh`).
 - **Single-process checking & loop bans**: `./scripts/webaudio-build.sh check` runs ONE `moon check --deny-warn` per target (`native`, `js`). Never loop `for p in ...; moon check`, never `rm -rf _build` first, and never run `ci.sh` per save.
-- **Perceus RC & real-time thread safety**: `NativeAudioStream` is a `moonbit_make_external_object` box (never `#external`); OS audio callbacks drain C-owned atomic SPSC ring buffers only and never touch MoonBit heap objects.
-- **No machine-local paths or credentials**: Resolve tools via `PATH`, `MOON_HOME`, `WEBAUDIO_TARGET`, and `API_BASELINE_DIR`.
+- **No machine-local paths or credentials**: Resolve tools via `PATH`, `MOON_HOME`, `MBT_TARGET`, `MOON_TARGET`, and `API_BASELINE_DIR`.
 
 ## Forced Recipes
 
@@ -38,5 +42,5 @@ Unified W3C Web Audio 1.1 API, pure-MoonBit 128-frame DSP engine, PCM/WAV codecs
 
 ## Guardrails
 
-- **Write-if-changed**: Pure-MoonBit + C11 source tree; keep `moon info` and `moonfmt` idempotent so warm `moon check` stays incremental.
+- **Write-if-changed**: 100% pure-MoonBit source tree; keep `moon info` and `moonfmt` idempotent so warm `moon check` stays incremental.
 - **Regression check**: After modifying build or packaging scripts, run `../../mbt-platforms/verify-script-ux.sh` and `../../mbt-platforms/bench-platforms.py --help`.

@@ -1,6 +1,6 @@
 # opraying/webaudio
 
-W3C Web Audio 1.1 for MoonBit, on `native` and `js`. The typed API is the same W3C object model on native hardware (`CoreAudio`, `PulseAudio`/`ALSA`, `WASAPI`, `AAudio`) and in the browser (`window.AudioContext` / `OfflineAudioContext`).
+Pure-MoonBit W3C Web Audio 1.1 for `native` and `js`, with **zero custom C/ObjC/JS FFI**. The typed W3C object model runs identically across Apple CoreAudio (`WebAudioApple`), Linux PulseAudio/ALSA (`WebAudioLinux`), Windows WASAPI (`WebAudioWin32`), Android AAudio/AudioTrack (`WebAudioAndroid`), browser `AudioContext`/`OfflineAudioContext` (`WebAudioBrowser`), and headless software rendering (`WebAudio`).
 
 Tests and headless tools run deterministically in pure MoonBit with zero FFI and require no audio device.
 
@@ -10,7 +10,13 @@ Tests and headless tools run deterministically in pure MoonBit with zero FFI and
 
 ## Design
 
-`WebAudio` provides the W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes) together with a pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`) and an open `AudioBackend` / `AudioOutputDriver` contract. `WebAudioPcm` provides pure-MoonBit RIFF/WAVE PCM codecs and streaming cue transport. `WebAudioNative` provides lock-free SPSC hardware output streams over Apple `AudioUnit`, Linux PulseAudio/ALSA (lazy `dlopen`), Windows WASAPI (lazy `LoadLibraryExW`), and Android `AAudio` (lazy `dlopen`). `WebAudioBrowser` delegates directly to browser `window.AudioContext` and `window.OfflineAudioContext` through `opraying/js/WebAudio`.
+- `WebAudio` (`native+js`): Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes), pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`), open `AudioBackend` / `AudioOutputDriver` contracts, and `AudioSessionRegistry` / `AudioHost`.
+- `WebAudioPcm` (`native+js`): Pure-MoonBit RIFF/WAVE PCM codecs and streaming cue transport.
+- `WebAudioApple` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/objc2/AudioToolbox::PcmOutputStream`.
+- `WebAudioLinux` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/linux/Audio::AudioOutputStream`.
+- `WebAudioWin32` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/win32/Audioclient::PcmOutputStream`.
+- `WebAudioAndroid` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/jni/AndroidMedia::AudioOutputStream`.
+- `WebAudioBrowser` (`js`): Thin pure-MoonBit `AudioBackend` & `AudioOutputDriver` delegating to browser `AudioContext` / `OfflineAudioContext` via typed `opraying/js/WebAudio`.
 
 ## Example
 
