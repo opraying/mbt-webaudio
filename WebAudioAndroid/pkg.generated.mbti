@@ -8,6 +8,8 @@ import {
 // Values
 pub fn default_audio_context(sample_rate? : Double, channels? : Int32, low_latency? : Bool) -> @WebAudio.AudioContext raise @WebAudio.AudioError
 
+pub fn is_input_supported() -> Bool
+
 pub fn is_supported() -> Bool
 
 // Errors
@@ -53,7 +55,7 @@ pub struct AndroidAudioInputStream {
   // private fields
 }
 pub fn AndroidAudioInputStream::inject_offline_samples(Self, FixedArray[Float], frame_count? : Int32) -> Int32
-pub fn AndroidAudioInputStream::open(sample_rate? : Double, channels? : Int32) -> Self raise @WebAudio.AudioError
+pub fn AndroidAudioInputStream::open(sample_rate? : Double, channels? : Int32, low_latency? : Bool) -> Self raise @WebAudio.AudioError
 pub fn AndroidAudioInputStream::open_offline(sample_rate? : Double, channels? : Int32) -> Self
 pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream
 

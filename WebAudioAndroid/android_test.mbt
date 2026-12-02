@@ -43,7 +43,21 @@ test "WebAudioAndroid: AndroidAudioCodec WAV fast-path and offline input driver"
   let dec = codec.decode_audio_bytes(wav[:])
   assert_eq(dec.length(), 64)
 
+  let live_drv = @WebAudioAndroid.AndroidAudioInputDriver::new()
+  assert_eq(live_drv.input_backend_name(), "aaudio")
+  if !@WebAudioAndroid.is_input_supported() {
+    let mut raised_in = false
+    let _ = Some(@WebAudioAndroid.AndroidAudioInputStream::open()) catch {
+      _ => {
+        raised_in = true
+        None
+      }
+    }
+    assert_true(raised_in)
+  }
+
   let in_drv = @WebAudioAndroid.AndroidAudioInputDriver::new(offline=true)
+  assert_eq(in_drv.input_backend_name(), "aaudio-offline")
   assert_true(in_drv.is_input_supported())
   let mic = in_drv.open_input_stream(48000.0, 1, 256)
   mic.start()

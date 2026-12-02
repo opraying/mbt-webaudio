@@ -31,7 +31,7 @@ pub(open) trait AudioInputStreamHandle {
 pub(open) trait AudioInputDriver {
   /// Return `true` if real microphone/input streams can be opened on this host.
   fn is_input_supported(Self) -> Bool
-  /// Human-readable input backend name (e.g. `"avfoundation"`, `"pulseaudio"`, `"wasapi"`, `"audiorecord"`, `"loopback"`, `"null"`).
+  /// Human-readable input backend name (e.g. `"avfoundation"`, `"pulseaudio"`, `"wasapi"`, `"aaudio"`, `"loopback"`, `"null"`).
   fn input_backend_name(Self) -> String
   /// Open a float32 interleaved PCM audio capture stream.
   fn open_input_stream(

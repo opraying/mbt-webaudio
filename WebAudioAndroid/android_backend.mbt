@@ -14,9 +14,15 @@ fn android_jni_to_audio_error(
 }
 
 ///|
-/// Return `true` when Android native audio output (`AAudio` / `AudioTrack`) is supported on this runtime.
+/// Return `true` when Android native audio output (`AAudio`) is supported on this runtime.
 pub fn is_supported() -> Bool {
   @AndroidMedia.audio_output_supported()
+}
+
+///|
+/// Return `true` when Android native audio input (`AAudio`) is supported on this runtime.
+pub fn is_input_supported() -> Bool {
+  @AndroidMedia.audio_input_supported()
 }
 
 ///|
@@ -583,67 +589,55 @@ pub extend AndroidAudioCodec with @WebAudio.AudioCodecDriver::{
 }
 
 ///|
-/// Android `AudioRecord` microphone capture stream (with deterministic offline
-/// loopback mode for host tests off Android JVM).
+/// Android NDK `AAudio` microphone capture stream (`@AndroidMedia.AudioInputStream`),
+/// with deterministic offline loopback mode for host tests off Android.
 pub struct AndroidAudioInputStream {
-  priv recorder : @AndroidMedia.AudioRecord?
+  priv stream : @AndroidMedia.AudioInputStream?
   priv loopback : @WebAudio.LoopbackAudioInputStream?
   priv sample_rate_hz : Double
   priv channel_count : Int32
-  priv mut jscratch : @JniRuntime.JFloatArray?
   priv mut running : Bool
   priv mut closed : Bool
 }
 
 ///|
-/// Open a live Android `AudioRecord` float32 capture stream.
+/// Open a live Android NDK `AAudio` float32 capture stream (`minSdk 26+`, no
+/// Java `AudioRecord` fallback).
 pub fn AndroidAudioInputStream::open(
   sample_rate~ : Double = 48000.0,
   channels~ : Int32 = 1,
+  low_latency~ : Bool = true,
 ) -> AndroidAudioInputStream raise @WebAudio.AudioError {
-  if !is_supported() {
+  if !is_input_supported() {
     raise @WebAudio.AudioError::NotSupported(
-      "WebAudioAndroid microphone input requires Android JVM runtime",
+      "WebAudioAndroid microphone input requires Android NDK AAudio (API 26+)",
     )
   }
   let sr = if sample_rate < 8000.0 { 48000 } else { sample_rate.to_int() }
-  let ch = if channels >= 2 { 2 } else { 1 }
-  let ch_cfg = if ch == 2 {
-    @AndroidMedia.AudioFormat_CHANNEL_IN_STEREO
-  } else {
-    @AndroidMedia.AudioFormat_CHANNEL_IN_MONO
+  let ch = if channels < 1 { 1 } else if channels > 8 { 8 } else { channels }
+  let inner = @AndroidMedia.AudioInputStream::open(
+    sample_rate=sr,
+    channels=ch,
+    ring_capacity_frames=16384,
+    low_latency~,
+  ) catch {
+    err => raise android_jni_to_audio_error("input open", err)
   }
-  let min_bytes = @AndroidMedia.AudioRecord::get_min_buffer_size(
-    sr,
-    ch_cfg,
-    @AndroidMedia.AudioFormat_ENCODING_PCM_FLOAT,
-  )
-  let buf_bytes = if min_bytes > 0 { min_bytes * 2 } else { sr * ch * 4 / 10 }
-  let recorder = @AndroidMedia.AudioRecord::new(
-    @AndroidMedia.MediaRecorder_AudioSource_MIC,
-    sr,
-    ch_cfg,
-    @AndroidMedia.AudioFormat_ENCODING_PCM_FLOAT,
-    buf_bytes,
-  )
-  @JniRuntime.check_jni() catch {
-    err =>
-      raise @WebAudio.AudioError::InvalidState(
-        "AudioRecord::new failed: \{err}",
-      )
-  }
-  if recorder.state() != @AndroidMedia.AudioRecord_STATE_INITIALIZED {
-    recorder.release()
-    raise @WebAudio.AudioError::NotSupported(
-      "AudioRecord failed to initialize (check RECORD_AUDIO permission)",
-    )
-  }
+  let actual_sr = inner.sample_rate()
+  let actual_ch = inner.channels()
   {
-    recorder: Some(recorder),
+    stream: Some(inner),
     loopback: None,
-    sample_rate_hz: sr.to_double(),
-    channel_count: ch,
-    jscratch: None,
+    sample_rate_hz: if actual_sr > 0 {
+      actual_sr.to_double()
+    } else {
+      sr.to_double()
+    },
+    channel_count: if actual_ch > 0 {
+      actual_ch
+    } else {
+      ch
+    },
     running: false,
     closed: false,
   }
@@ -657,11 +651,10 @@ pub fn AndroidAudioInputStream::open_offline(
 ) -> AndroidAudioInputStream {
   let lb = @WebAudio.LoopbackAudioInputStream::new(sample_rate~, channels~)
   {
-    recorder: None,
+    stream: None,
     loopback: Some(lb),
     sample_rate_hz: sample_rate,
     channel_count: channels,
-    jscratch: None,
     running: false,
     closed: false,
   }
@@ -690,8 +683,11 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn st
     )
   }
   self.running = true
-  match (self.recorder, self.loopback) {
-    (Some(r), _) => r.start_recording()
+  match (self.stream, self.loopback) {
+    (Some(s), _) =>
+      s.start() catch {
+        err => raise android_jni_to_audio_error("input start", err)
+      }
     (_, Some(lb)) => lb.start()
     _ => ()
   }
@@ -707,8 +703,11 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn su
     )
   }
   self.running = false
-  match (self.recorder, self.loopback) {
-    (Some(r), _) => r.stop()
+  match (self.stream, self.loopback) {
+    (Some(s), _) =>
+      s.pause() catch {
+        err => raise android_jni_to_audio_error("input suspend", err)
+      }
     (_, Some(lb)) => lb.suspend()
     _ => ()
   }
@@ -728,16 +727,10 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn cl
   if self.closed {
     return
   }
-  let was_running = self.running
   self.closed = true
   self.running = false
-  match (self.recorder, self.loopback) {
-    (Some(r), _) => {
-      if was_running {
-        r.stop()
-      }
-      r.release()
-    }
+  match (self.stream, self.loopback) {
+    (Some(s), _) => s.close()
     (_, Some(lb)) => lb.close()
     _ => ()
   }
@@ -755,52 +748,21 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn pu
   if !self.running || max_frames <= 0 {
     return 0
   }
-  match (self.recorder, self.loopback) {
+  match (self.stream, self.loopback) {
     (_, Some(lb)) => lb.pull_f32_samples(out, max_frames)
-    (Some(r), _) => {
+    (Some(s), _) => {
       let ch = self.channel_count
       if ch <= 0 {
         return 0
       }
       let max_f = out.length() / ch
       let f = if max_frames < max_f { max_frames } else { max_f }
-      let cap = f * ch
-      if cap <= 0 {
+      if f <= 0 {
         return 0
       }
-      let jbuf = match self.jscratch {
-        Some(b) if b.length() >= cap => b
-        _ =>
-          match @JniRuntime.JFloatArray::make(cap) {
-            Some(b) => {
-              self.jscratch = Some(b)
-              b
-            }
-            None => return 0
-          }
+      s.pull_f32_samples(out, frame_count=f) catch {
+        _ => -1
       }
-      let got_samples = r.read_array_float_int_int_int(
-        jbuf,
-        0,
-        cap,
-        @AndroidMedia.AudioRecord_READ_NON_BLOCKING,
-      )
-      if got_samples == -6 || got_samples == -3 {
-        return -1
-      }
-      if got_samples <= 0 {
-        return 0
-      }
-      let arr = jbuf.to_array()
-      let copy_n = if got_samples < out.length() {
-        got_samples
-      } else {
-        out.length()
-      }
-      for i = 0; i < copy_n; i = i + 1 {
-        out[i] = arr[i]
-      }
-      copy_n / ch
     }
     _ => 0
   }
@@ -810,9 +772,10 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn pu
 pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn available_read_frames(
   self,
 ) {
-  match self.loopback {
-    Some(lb) => lb.available_read_frames()
-    None => 0
+  match (self.stream, self.loopback) {
+    (Some(s), _) => s.available_read_frames()
+    (_, Some(lb)) => lb.available_read_frames()
+    _ => 0
   }
 }
 
@@ -831,7 +794,7 @@ pub impl @WebAudio.AudioInputStreamHandle for AndroidAudioInputStream with fn ch
 }
 
 ///|
-/// Android `AudioInputDriver` creating live `AudioRecord` or offline loopback capture streams.
+/// Android `AudioInputDriver` creating live NDK `AAudio` or offline loopback capture streams.
 pub struct AndroidAudioInputDriver {
   priv offline : Bool
   priv mut last : AndroidAudioInputStream?
@@ -857,7 +820,7 @@ pub fn AndroidAudioInputDriver::last_stream(
 pub impl @WebAudio.AudioInputDriver for AndroidAudioInputDriver with fn is_input_supported(
   self,
 ) {
-  self.offline || is_supported()
+  self.offline || is_input_supported()
 }
 
 ///|
@@ -865,9 +828,9 @@ pub impl @WebAudio.AudioInputDriver for AndroidAudioInputDriver with fn input_ba
   self,
 ) {
   if self.offline {
-    "audiorecord-offline"
+    "aaudio-offline"
   } else {
-    "audiorecord"
+    "aaudio"
   }
 }
 

@@ -6,12 +6,12 @@
 // - `WebAudioApple`: Apple CoreAudio/AudioToolbox backend over `opraying/objc2/AudioToolbox` (`native`)
 // - `WebAudioLinux`: Linux PulseAudio/ALSA backend over `opraying/linux/Audio` (`native`)
 // - `WebAudioWin32`: Windows WASAPI backend over `opraying/win32/Audioclient` (`native`)
-// - `WebAudioAndroid`: Android AAudio/AudioTrack backend over `opraying/jni/AndroidMedia` (`native`)
+// - `WebAudioAndroid`: Android NDK AAudio backend over `opraying/jni/AndroidMedia` (`native`)
 // - `WebAudioBrowser`: Browser `AudioContext` / `OfflineAudioContext` over `opraying/js/WebAudio` (`js`)
 
 name = "opraying/webaudio"
 
-version = "0.4.1"
+version = "0.4.2"
 
 repository = "https://github.com/opraying/mbt-webaudio"
 
@@ -40,6 +40,6 @@ import {
   "opraying/objc2@0.1.4",
   "opraying/linux@0.1.7",
   "opraying/win32@0.1.7",
-  "opraying/jni@0.1.5",
+  "opraying/jni@0.1.7",
   "opraying/js@0.2.0",
 }
