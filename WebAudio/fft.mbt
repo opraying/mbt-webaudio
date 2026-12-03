@@ -4,6 +4,18 @@
 /// Iterative Radix-2 Cooley-Tukey FFT and W3C Blackman windowing kernels.
 
 ///|
+/// `cos(-2*pi / 2^k)` for `k = 0..16` (stage lengths `2^1..2^16` use `k >= 1`).
+let stage_cos : FixedArray[Double] = FixedArray::makei(17, fn(k) {
+  @math.cos(-2.0 * @math.PI / (1 << k).to_double())
+})
+
+///|
+/// `sin(-2*pi / 2^k)` for `k = 0..16` (stage lengths `2^1..2^16` use `k >= 1`).
+let stage_sin : FixedArray[Double] = FixedArray::makei(17, fn(k) {
+  @math.sin(-2.0 * @math.PI / (1 << k).to_double())
+})
+
+///|
 fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit {
   let n = re.length()
   if n <= 1 {
@@ -27,11 +39,15 @@ fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit 
     }
   }
   let mut len = 2
+  let mut stage = 1
   while len <= n {
     let half = len >> 1
-    let ang = -2.0 * @math.PI / len.to_double()
-    let wlen_r = @math.cos(ang)
-    let wlen_i = @math.sin(ang)
+    let (wlen_r, wlen_i) = if stage < stage_cos.length() {
+      (stage_cos[stage], stage_sin[stage])
+    } else {
+      let ang = -2.0 * @math.PI / len.to_double()
+      (@math.cos(ang), @math.sin(ang))
+    }
     let mut i = 0
     while i < n {
       let mut wr = 1.0
@@ -54,6 +70,7 @@ fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit 
       i += len
     }
     len = len << 1
+    stage += 1
   }
 }
 

@@ -18,6 +18,9 @@ priv struct DelayState {
   mut ring : Array[FixedArray[Double]]
   mut write_pos : Int32
   mut in_cycle : Bool
+  /// Consecutive frames of exact-zero input written into `ring` (saturates at
+  /// `ring_len`, at which point the whole ring is zero).
+  mut quiet_frames : Int32
 }
 
 ///|
@@ -81,6 +84,7 @@ fn AudioGraph::process_delay(
   node : NodeRecord,
   st : DelayState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   if !st.in_cycle {
     self.eval_param_block(st.delay_param, st.delay_buf)
@@ -88,6 +92,20 @@ fn AudioGraph::process_delay(
   let ch = mixed.length()
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
+  }
+  if mixed_silent {
+    if st.quiet_frames < st.ring_len {
+      st.quiet_frames += RENDER_QUANTUM_FRAMES
+    }
+  } else {
+    st.quiet_frames = 0
+  }
+  // Idle: silent input and the whole ring already holds zeros -> output 0.
+  if mixed_silent && !st.in_cycle && st.quiet_frames >= st.ring_len {
+    st.quiet_frames = st.ring_len
+    st.write_pos = (st.write_pos + RENDER_QUANTUM_FRAMES) % st.ring_len
+    node.silent_out = true
+    return
   }
   if st.ring.length() < ch {
     let old = st.ring
@@ -259,7 +277,14 @@ priv struct ConvolverState {
   mut overlap : Array[FixedArray[Double]]
   acc_re : FixedArray[Double]
   acc_im : FixedArray[Double]
+  /// Consecutive silent input quanta processed since the last audible one
+  /// (saturating); once it covers the IR length all internal state is zero.
+  mut quiet_quanta : Int32
 }
+
+///|
+/// Saturation value for `ConvolverState::quiet_quanta` (state known all-zero).
+const CONVOLVER_QUIET_SATURATED : Int32 = 0x3FFFFFFF
 
 ///|
 fn compute_convolver_scale(buf : AudioBuffer, normalize : Bool) -> Double {
@@ -291,6 +316,8 @@ fn compute_convolver_scale(buf : AudioBuffer, normalize : Bool) -> Double {
 ///|
 fn ConvolverState::set_ir(self : ConvolverState, buf : AudioBuffer?) -> Unit {
   self.buffer = buf
+  // All history / FDL / overlap state is rebuilt as zeros below.
+  self.quiet_quanta = CONVOLVER_QUIET_SATURATED
   match buf {
     None => {
       self.ir = []
@@ -335,9 +362,15 @@ fn ConvolverState::set_ir(self : ConvolverState, buf : AudioBuffer?) -> Unit {
         let fft_n = CONVOLVER_FFT_SIZE
         let num_parts = (len + block - 1) / block
         self.num_parts = num_parts
-        self.ir_spec_re = Array::makei(ch, fn(c) {
+        // One forward FFT per (channel, partition) fills both the real and
+        // imaginary spectra.
+        let spec_re : Array[Array[FixedArray[Double]]] = Array(capacity=ch)
+        let spec_im : Array[Array[FixedArray[Double]]] = Array(capacity=ch)
+        for c = 0; c < ch; c = c + 1 {
           let plane = b.channels[c]
-          Array::makei(num_parts, fn(p) {
+          let parts_re : Array[FixedArray[Double]] = Array(capacity=num_parts)
+          let parts_im : Array[FixedArray[Double]] = Array(capacity=num_parts)
+          for p = 0; p < num_parts; p = p + 1 {
             let re = FixedArray::make(fft_n, 0.0)
             let im = FixedArray::make(fft_n, 0.0)
             let base = p * block
@@ -347,24 +380,14 @@ fn ConvolverState::set_ir(self : ConvolverState, buf : AudioBuffer?) -> Unit {
               }
             }
             fft_radix2_inplace(re, im)
-            re
-          })
-        })
-        self.ir_spec_im = Array::makei(ch, fn(c) {
-          let plane = b.channels[c]
-          Array::makei(num_parts, fn(p) {
-            let re = FixedArray::make(fft_n, 0.0)
-            let im = FixedArray::make(fft_n, 0.0)
-            let base = p * block
-            for i = 0; i < block; i = i + 1 {
-              if base + i < len {
-                re[i] = plane[base + i].to_double()
-              }
-            }
-            fft_radix2_inplace(re, im)
-            im
-          })
-        })
+            parts_re.push(re)
+            parts_im.push(im)
+          }
+          spec_re.push(parts_re)
+          spec_im.push(parts_im)
+        }
+        self.ir_spec_re = spec_re
+        self.ir_spec_im = spec_im
         self.fdl_re = Array::makei(2, _ => {
           Array::makei(num_parts, _ => FixedArray::make(fft_n, 0.0))
         })
@@ -412,6 +435,7 @@ fn AudioGraph::process_convolver(
   node : NodeRecord,
   st : ConvolverState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   let in_ch = mixed.length()
   let ir_ch = if st.use_fft { st.ir_spec_re.length() } else { st.ir.length() }
@@ -423,11 +447,27 @@ fn AudioGraph::process_convolver(
     node.silent_out = true
     return
   }
-  node.silent_out = false
   let out_ch = if in_ch == 1 && ir_ch == 1 { 1 } else { 2 }
   if node.out_buf.length() != out_ch {
     node.out_buf = alloc_planar(out_ch)
   }
+  // Idle: silent input for longer than the IR tail -> every history / FDL /
+  // overlap slot is exactly zero, so skip the per-quantum FFT work.
+  if mixed_silent {
+    let tail_quanta = if st.use_fft {
+      st.num_parts + 1
+    } else {
+      (st.ir_len + RENDER_QUANTUM_FRAMES - 1) / RENDER_QUANTUM_FRAMES + 1
+    }
+    if st.quiet_quanta >= tail_quanta {
+      node.silent_out = true
+      return
+    }
+    st.quiet_quanta += 1
+  } else {
+    st.quiet_quanta = 0
+  }
+  node.silent_out = false
   let scale = st.scale
   if !st.use_fft {
     let ir_len = st.ir_len
@@ -1066,6 +1106,7 @@ fn AudioGraph::process_compressor(
   node : NodeRecord,
   st : CompressorState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   self.eval_param_block(st.threshold_param, st.threshold_buf)
   self.eval_param_block(st.knee_param, st.knee_buf)
@@ -1076,9 +1117,60 @@ fn AudioGraph::process_compressor(
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
   }
-  node.silent_out = false
   let sr = self.sample_rate
   let mut env = if is_finite_d(st.env_db) { st.env_db } else { -120.0 }
+  if mixed_silent {
+    // Silent input: output is exactly zero for any gain; the detector only
+    // releases toward -120 dB. Advance it in closed form (no per-sample
+    // ln/exp) and recompute the reduction meter from the final envelope.
+    if env <= -120.0 + 1.0e-9 {
+      st.env_db = -120.0
+      st.reduction_db = 0.0
+      node.silent_out = true
+      return
+    }
+    let last = RENDER_QUANTUM_FRAMES - 1
+    let thresh = st.threshold_buf[last]
+    let knee = st.knee_buf[last]
+    let ratio = if st.ratio_buf[last] > 1.0 { st.ratio_buf[last] } else { 1.0 }
+    if is_block_constant(st.release_buf) {
+      let rel = if st.release_buf[0] > 0.001 {
+        st.release_buf[0]
+      } else {
+        0.001
+      }
+      let decay = @math.exp(-RENDER_QUANTUM_FRAMES.to_double() / (rel * sr))
+      env = -120.0 + (env + 120.0) * decay
+    } else {
+      for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
+        let rel = if st.release_buf[i] > 0.001 {
+          st.release_buf[i]
+        } else {
+          0.001
+        }
+        let alpha_r = @math.exp(-1.0 / (rel * sr))
+        env = alpha_r * env + (1.0 - alpha_r) * -120.0
+      }
+    }
+    if !is_finite_d(env) || env < -120.0 {
+      env = -120.0
+    }
+    let over = env - thresh
+    let half_knee = 0.5 * knee
+    let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
+      let x = over + half_knee
+      (1.0 / ratio - 1.0) * (x * x) / (2.0 * knee)
+    } else if over >= half_knee {
+      (1.0 / ratio - 1.0) * over
+    } else {
+      0.0
+    }
+    st.env_db = env
+    st.reduction_db = if is_finite_d(gr_db) { gr_db } else { 0.0 }
+    node.silent_out = true
+    return
+  }
+  node.silent_out = false
   let mut last_red = 0.0
   let db_per_ln = 8.685889638065035
   let ln_per_db = 0.11512925464970229

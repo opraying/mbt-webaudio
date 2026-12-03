@@ -382,10 +382,9 @@ fn AudioGraph::eval_param_block(
           out[i] = const_val
         }
       } else {
-        for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-          let t = (frame0 + i.to_double()) / sr
-          out[i] = eval_intrinsic_at(st, t)
-        }
+        // Monotonic event cursor: O(E + 128) per quantum (O(1) per sample),
+        // with a constant-gap fast path between scheduled events.
+        eval_intrinsic_block(st, frame0, sr, out)
       }
       if st.inputs.length() > 0 {
         for edge in st.inputs {
@@ -572,16 +571,16 @@ fn AudioGraph::pull_node(
           node.silent_out = mixed_silent
         }
         Gain(st) => self.process_gain(node, st, mixed, mixed_silent)
-        Biquad(st) => self.process_biquad(node, st, mixed)
-        Iir(st) => self.process_iir(node, st, mixed)
-        Delay(st) => self.process_delay(node, st, mixed)
+        Biquad(st) => self.process_biquad(node, st, mixed, mixed_silent)
+        Iir(st) => self.process_iir(node, st, mixed, mixed_silent)
+        Delay(st) => self.process_delay(node, st, mixed, mixed_silent)
         WaveShaper(st) =>
           self.process_wave_shaper(node, st, mixed, mixed_silent)
-        Convolver(st) => self.process_convolver(node, st, mixed)
+        Convolver(st) => self.process_convolver(node, st, mixed, mixed_silent)
         StereoPanner(st) =>
           self.process_stereo_panner(node, st, mixed, mixed_silent)
         Panner3D(st) => self.process_panner_3d(node, st, mixed, mixed_silent)
-        Compressor(st) => self.process_compressor(node, st, mixed)
+        Compressor(st) => self.process_compressor(node, st, mixed, mixed_silent)
         Analyser(st) => self.process_analyser(node, st, mixed, mixed_silent)
         Splitter(st) => self.process_splitter(node, st, mixed, mixed_silent)
         _ => ()
@@ -606,6 +605,10 @@ fn AudioGraph::prune_ended_sources(self : AudioGraph) -> Unit {
     }
     let src = self.nodes[src_id]
     src.pruning = true
+    // Release the (possibly multi-MB) AudioBuffer held by an ended one-shot.
+    if src.kind is BufferSource(bs) && bs.ended {
+      bs.buffer = None
+    }
     for edge in src.outputs {
       let dst = self.nodes[edge.dst_id]
       if !dst.needs_input_compact {
@@ -1442,7 +1445,7 @@ pub impl AudioBackend for AudioGraph with fn context_decode_audio_data_sync(
   data,
 ) {
   let decoded = decode_wav_bytes(data)
-  decoded.resample(self.sample_rate)
+  decoded.conform_decoded(self.sample_rate)
 }
 
 ///|
@@ -1490,7 +1493,7 @@ pub impl AudioBackend for AudioGraph with fn context_decode_audio_data_cb(
 ) {
   try {
     let decoded = decode_wav_bytes(data)
-    let resampled = decoded.resample(self.sample_rate)
+    let resampled = decoded.conform_decoded(self.sample_rate)
     on_ok(resampled)
   } catch {
     e => on_err(e)
@@ -1660,6 +1663,7 @@ pub impl AudioBackend for AudioGraph with fn create_delay(
       ring,
       write_pos: 0,
       in_cycle: false,
+      quiet_frames: max_samples,
     }),
   )
   self.delay_ids.push(id)
@@ -1698,6 +1702,7 @@ pub impl AudioBackend for AudioGraph with fn create_convolver(self, _ctx_id) {
       overlap: [],
       acc_re: FixedArray::make(CONVOLVER_FFT_SIZE, 0.0),
       acc_im: FixedArray::make(CONVOLVER_FFT_SIZE, 0.0),
+      quiet_quanta: CONVOLVER_QUIET_SATURATED,
     }),
     channel_count=2,
     channel_count_mode=ClampedMax,

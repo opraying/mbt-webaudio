@@ -475,7 +475,33 @@ pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_byt
         "Failed to allocate AVAudioPCMBuffer",
       )
   }
+  // Preallocate the planar output from `AVAudioFile.length` when known so the
+  // common case decodes straight into the final buffer (no growth, no copy).
+  let est_len = file.length()
+  let prealloc : @WebAudio.AudioBuffer? = if est_len > 0L &&
+    est_len <= 0x3FFFFFFFL {
+    Some(
+      @WebAudio.AudioBuffer::new(
+        number_of_channels=ch,
+        length=est_len.to_int(),
+        sample_rate=sr,
+      ),
+    )
+  } else {
+    None
+  }
+  let pre_planes : Array[FixedArray[Float]] = match prealloc {
+    Some(b) =>
+      Array::makei(ch, fn(c) { b.get_channel_data(c) catch { _ => [] } })
+    None => []
+  }
+  let pre_cap = match prealloc {
+    Some(b) => b.length()
+    None => 0
+  }
+  // Growable fallback (unknown length or VBR estimate exceeded).
   let planes : Array[Array[Float]] = Array::makei(ch, fn(_c) { [] })
+  let mut use_pre = prealloc is Some(_)
   let mut written = 0
   let mut read_err : String? = None
   for ;; {
@@ -500,27 +526,48 @@ pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_byt
       read_err = Some("AVAudioPCMBuffer returned null floatChannelData")
       break
     }
+    if use_pre && written + got > pre_cap {
+      // Estimate was short: migrate what we have into the growable planes.
+      for c = 0; c < ch; c = c + 1 {
+        let src = pre_planes[c]
+        let dst = planes[c]
+        let n = if written < src.length() { written } else { src.length() }
+        for f = 0; f < n; f = f + 1 {
+          dst.push(src[f])
+        }
+      }
+      use_pre = false
+    }
     for c = 0; c < ch; c = c + 1 {
       let cptr = ch_ptrs.read_ptr((c * 8).to_int64())
       if cptr.is_null() {
+        if !use_pre {
+          let dst = planes[c]
+          for f = 0; f < got; f = f + 1 {
+            dst.push(Float::from_double(0.0))
+          }
+        }
         continue
       }
-      let dst = planes[c]
       let raw = cptr.read_bytes(got * 4)
       let avail = raw.length() / 4
       let count = if avail < got { avail } else { got }
-      for f = 0; f < count; f = f + 1 {
-        dst.push(apple_bytes_f32_le(raw, f * 4))
+      if use_pre {
+        let dst = pre_planes[c]
+        for f = 0; f < count; f = f + 1 {
+          dst[written + f] = apple_bytes_f32_le(raw, f * 4)
+        }
+      } else {
+        let dst = planes[c]
+        for f = 0; f < count; f = f + 1 {
+          dst.push(apple_bytes_f32_le(raw, f * 4))
+        }
+        for f = count; f < got; f = f + 1 {
+          dst.push(Float::from_double(0.0))
+        }
       }
     }
     written += got
-    if got < chunk_cap.reinterpret_as_int() {
-      // Check if we reached EOF or short VBR packet; loop continues until got == 0
-      if file.frame_position() >= file.length() && file.length() > 0L {
-        // Still try one more read only if VBR estimate could be short; AVAudioFile returns 0 at true EOF
-        ()
-      }
-    }
   }
   if written <= 0 {
     let detail = match read_err {
@@ -529,17 +576,31 @@ pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_byt
     }
     raise @WebAudio.AudioError::EncodingError(detail)
   }
+  if use_pre && written == pre_cap {
+    match prealloc {
+      Some(b) => return b
+      None => ()
+    }
+  }
   let out = @WebAudio.AudioBuffer::new(
     number_of_channels=ch,
     length=written,
     sample_rate=sr,
   )
   for c = 0; c < ch; c = c + 1 {
-    let src = planes[c]
     let dst = out.get_channel_data(c)
-    let n = if src.length() < written { src.length() } else { written }
-    for f = 0; f < n; f = f + 1 {
-      dst[f] = src[f]
+    if use_pre {
+      let src = pre_planes[c]
+      let n = if src.length() < written { src.length() } else { written }
+      for f = 0; f < n; f = f + 1 {
+        dst[f] = src[f]
+      }
+    } else {
+      let src = planes[c]
+      let n = if src.length() < written { src.length() } else { written }
+      for f = 0; f < n; f = f + 1 {
+        dst[f] = src[f]
+      }
     }
   }
   out

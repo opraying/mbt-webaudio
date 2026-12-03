@@ -980,7 +980,7 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_decode_audio_data
     None => 48000.0
   }
   let decoded = self.codec.decode_audio_bytes(data)
-  decoded.resample(target_sr)
+  decoded.conform_decoded(target_sr)
 }
 
 ///|
@@ -1087,7 +1087,7 @@ pub impl AudioBackend for SoftwareAudioBackend with fn context_decode_audio_data
   }
   try {
     let decoded = self.codec.decode_audio_bytes(data)
-    let resampled = decoded.resample(target_sr)
+    let resampled = decoded.conform_decoded(target_sr)
     on_ok(resampled)
   } catch {
     e => on_err(e)

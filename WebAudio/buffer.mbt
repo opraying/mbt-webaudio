@@ -248,6 +248,28 @@ pub fn AudioBuffer::to_interleaved_f32(self : AudioBuffer) -> FixedArray[Float] 
 }
 
 ///|
+/// Conform a freshly decoded (exclusively owned) buffer to the context rate:
+/// zero-copy when the rates already match within 0.1 Hz, else resample.
+fn AudioBuffer::conform_decoded(
+  self : AudioBuffer,
+  target_sample_rate : Double,
+) -> AudioBuffer raise AudioError {
+  if is_finite_d(target_sample_rate) &&
+    target_sample_rate > 0.0 &&
+    (self.sample_rate_hz - target_sample_rate).abs() <= 0.1 {
+    if self.sample_rate_hz == target_sample_rate {
+      return self
+    }
+    return {
+      sample_rate_hz: target_sample_rate,
+      frame_count: self.frame_count,
+      channels: self.channels,
+    }
+  }
+  self.resample(target_sample_rate)
+}
+
+///|
 /// Resample `self` to `target_sample_rate` using 4-tap Hermite cubic interpolation (returns a copy if unchanged).
 pub fn AudioBuffer::resample(
   self : AudioBuffer,

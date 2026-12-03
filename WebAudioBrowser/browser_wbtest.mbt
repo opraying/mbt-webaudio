@@ -188,3 +188,79 @@ test "WebAudioBrowser: OfflineAudioContext async start_rendering and decode_audi
   // Note: JS Promise callbacks run on microtask queue; synchronous unit test verifies invocation does not throw.
   let _ = ok_ref.val
 }
+
+///|
+extern "js" fn mock_make_event_target(obj : @JsRuntime.Any) -> Unit =
+  #|(obj) => {
+  #|  obj.__listeners = {};
+  #|  obj.addEventListener = (t, l) => { (obj.__listeners[t] ||= []).push(l); };
+  #|  obj.removeEventListener = () => {};
+  #|}
+
+///|
+extern "js" fn mock_fire_event(obj : @JsRuntime.Any, ty : String) -> Unit =
+  #|(obj, ty) => {
+  #|  const ev = { type: ty, target: obj };
+  #|  for (const l of (obj.__listeners[ty] || [])) {
+  #|    if (typeof l === 'function') l(ev); else if (l && l.handleEvent) l.handleEvent(ev);
+  #|  }
+  #|}
+
+///|
+test "WebAudioBrowser: ended one-shot sources are released from the slot" {
+  install_mock_webaudio()
+  defer restore_mock_webaudio()
+  let be = BrowserAudioBackend::new()
+  let ctx = @WebAudio.AudioBackend::create_live_context(be, 48000.0, 2)
+  let src = @WebAudio.AudioBackend::create_buffer_source(be, ctx)
+  let osc = @WebAudio.AudioBackend::create_oscillator(be, ctx)
+  let gain = @WebAudio.AudioBackend::create_gain(be, ctx)
+  assert_true(src > 0 && osc > 0 && gain > 0)
+  let buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=64,
+    sample_rate=48000.0,
+  )
+  @WebAudio.AudioBackend::node_set_buffer(be, ctx, src, Some(buf))
+  assert_true(@WebAudio.AudioBackend::node_get_buffer(be, ctx, src) is Some(_))
+  let pid = @WebAudio.AudioBackend::node_param_id(be, ctx, src, "playbackRate")
+  assert_true(pid >= 0)
+  let src_js = match be.get_node(ctx, src) {
+    Some(n) => n.as_audio_node().as_any()
+    None => abort("missing buffer source")
+  }
+  let osc_js = match be.get_node(ctx, osc) {
+    Some(n) => n.as_audio_node().as_any()
+    None => abort("missing oscillator")
+  }
+  mock_make_event_target(src_js)
+  mock_make_event_target(osc_js)
+  @WebAudio.AudioBackend::source_start(be, ctx, src, 0.0, 0.0, false, 0.0)
+  @WebAudio.AudioBackend::source_start(be, ctx, osc, 0.0, 0.0, false, 0.0)
+  mock_fire_event(src_js, "ended")
+  // Buffer source: node, buffer and cached params are dropped.
+  assert_true(be.get_node(ctx, src) is None)
+  assert_true(@WebAudio.AudioBackend::node_get_buffer(be, ctx, src) is None)
+  assert_true(be.get_param(ctx, pid) is Some(Dummy(_, _)))
+  // Oscillator not ended yet; unrelated nodes untouched.
+  assert_true(be.get_node(ctx, osc) is Some(_))
+  assert_true(be.get_node(ctx, gain) is Some(_))
+  mock_fire_event(osc_js, "ended")
+  assert_true(be.get_node(ctx, osc) is None)
+  // Operations on released ids are harmless no-ops.
+  @WebAudio.AudioBackend::connect_node(be, ctx, src, gain, 0, 0)
+  @WebAudio.AudioBackend::disconnect_all(be, ctx, osc)
+}
+
+///|
+test "WebAudioBrowser: bulk Float32Array copy helpers" {
+  let src : FixedArray[Float] = FixedArray::makei(10000, fn(i) {
+    Float::from_double(i.to_double() * 0.5)
+  })
+  let dst = @ArrayBuffer.Float32Array::new(10000) catch { _ => abort("alloc") }
+  write_f32_array_from_floats(dst, src[:], 7000)
+  let back = FixedArray::make(10000, Float::from_double(-1.0))
+  assert_eq(dst.copy_to_floats(back), 10000)
+  assert_eq(back[6999], Float::from_double(6999.0 * 0.5))
+  assert_eq(back[7000], Float::from_double(0.0))
+}

@@ -1955,7 +1955,7 @@ pub fn AudioHost::decode_audio_to_buffer(
   }
   try {
     let decoded = self.codec.decode_audio_bytes(audio_bytes)
-    let resampled = decoded.resample(target_sr)
+    let resampled = decoded.conform_decoded(target_sr)
     self.registry.register_buffer(ctx_id, resampled)
   } catch {
     e => {

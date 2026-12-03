@@ -28,57 +28,24 @@ fn js_buf_to_mbt(
     let src = js_buf.get_channel_data(c) catch {
       err => raise js_err_to_audio_error(err)
     }
-    let n = if src.length() < dst.length() {
-      src.length()
-    } else {
-      dst.length()
-    }
-    for i = 0; i < n; i = i + 1 {
-      dst[i] = Float::from_double(src.get(i))
-    }
+    // One bulk FFI crossing per channel (no per-sample `get`).
+    ignore(src.copy_to_floats(dst))
   }
   out
 }
 
 ///|
+/// Bulk-copy `count` floats from `src` into `dst` with one FFI crossing.
 fn write_f32_array_from_floats(
   dst : @ArrayBuffer.Float32Array,
   src : ArrayView[Float],
   count : Int32,
-) -> Unit raise @WebAudio.AudioError {
-  if count <= 0 {
+) -> Unit {
+  let n = if count < src.length() { count } else { src.length() }
+  if n <= 0 {
     return
   }
-  let chunk_size = 4096
-  let scratch_len = if count < chunk_size { count } else { chunk_size }
-  let scratch = FixedArray::make(scratch_len, 0.0)
-  let dst_any = dst.as_any()
-  let mut off = 0
-  while off < count {
-    let rem = count - off
-    let n = if rem < chunk_size { rem } else { chunk_size }
-    if n == scratch_len {
-      for i = 0; i < n; i = i + 1 {
-        scratch[i] = src[off + i].to_double()
-      }
-      ignore(
-        dst_any.call_method("set", [
-          @JsRuntime.any(scratch),
-          @JsRuntime.any(off),
-        ]) catch {
-          err => raise js_err_to_audio_error(err)
-        },
-      )
-    } else {
-      let tail = FixedArray::makei(n, fn(i) { src[off + i].to_double() })
-      ignore(
-        dst_any.call_method("set", [@JsRuntime.any(tail), @JsRuntime.any(off)]) catch {
-          err => raise js_err_to_audio_error(err)
-        },
-      )
-    }
-    off += n
-  }
+  dst.copy_from_floats(src[0:n])
 }
 
 ///|
@@ -456,7 +423,7 @@ priv enum BrowserParamKind {
 priv struct BrowserCtxSlot {
   kind : BrowserCtxKind
   base : @JsAudio.BaseAudioContext
-  nodes : Array[BrowserNodeKind]
+  nodes : Array[BrowserNodeKind?]
   node_buffers : Map[Int32, @WebAudio.AudioBuffer]
   params : Array[BrowserParamKind]
   param_cache : Map[String, Int32]
@@ -516,7 +483,7 @@ fn BrowserAudioBackend::register_ctx(
   self.contexts[id] = {
     kind,
     base,
-    nodes: [Destination(dest)],
+    nodes: [Some(Destination(dest))],
     node_buffers: {},
     params: [],
     param_cache: {},
@@ -546,7 +513,7 @@ fn BrowserAudioBackend::add_node(
     None => -1
     Some(slot) => {
       let id = slot.nodes.length()
-      slot.nodes.push(node)
+      slot.nodes.push(Some(node))
       id
     }
   }
@@ -560,8 +527,64 @@ fn BrowserAudioBackend::get_node(
 ) -> BrowserNodeKind? {
   match self.contexts.get(ctx_id) {
     Some(slot) if node_id >= 0 && node_id < slot.nodes.length() =>
-      Some(slot.nodes[node_id])
+      slot.nodes[node_id]
     _ => None
+  }
+}
+
+///|
+/// Release a browser one-shot source node once its `ended` event fires:
+/// disconnect it, drop it from `slot.nodes` / `slot.node_buffers`, and retire
+/// its cached `AudioParam` handles so finished SFX do not leak until
+/// `destroy_context`.
+fn BrowserAudioBackend::release_ended_source(
+  self : BrowserAudioBackend,
+  ctx_id : Int32,
+  node_id : Int32,
+) -> Unit {
+  guard self.contexts.get(ctx_id) is Some(slot) else { return }
+  guard node_id > 0 && node_id < slot.nodes.length() else { return }
+  guard slot.nodes[node_id] is Some(node) else { return }
+  node.as_audio_node().disconnect() catch {
+    _ => ()
+  }
+  slot.nodes[node_id] = None
+  slot.node_buffers.remove(node_id)
+  let prefix = "n:" + node_id.to_string() + ":"
+  let stale : Array[String] = []
+  for key, _ in slot.param_cache {
+    if key.has_prefix(prefix) {
+      stale.push(key)
+    }
+  }
+  for key in stale {
+    if slot.param_cache.get(key) is Some(pid) &&
+      pid >= 0 &&
+      pid < slot.params.length() {
+      slot.params[pid] = Dummy({ val: 0.0, }, {
+        val: @WebAudio.AutomationRate::ARate,
+      })
+    }
+    slot.param_cache.remove(key)
+  }
+}
+
+///|
+/// Attach a one-shot `ended` listener that releases `node_id` from the slot.
+fn BrowserAudioBackend::watch_source_ended(
+  self : BrowserAudioBackend,
+  ctx_id : Int32,
+  node_id : Int32,
+  node : BrowserNodeKind,
+) -> Unit {
+  let sched : @JsAudio.AudioScheduledSourceNode? = match node {
+    BufferSource(n) => Some(@JsRuntime.from_any(n.as_audio_node().as_any()))
+    Oscillator(n) => Some(@JsRuntime.from_any(n.as_audio_node().as_any()))
+    ConstantSource(a) => Some(@JsRuntime.from_any(a))
+    _ => None
+  }
+  if sched is Some(src) {
+    ignore(src.on_ended(fn(_ev) { self.release_ended_source(ctx_id, node_id) }))
   }
 }
 
@@ -1460,8 +1483,10 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn node_param_id(
       match slot.param_cache.get(key) {
         Some(pid) => pid
         None =>
-          if node_id >= 0 && node_id < slot.nodes.length() {
-            let p = resolve_node_param(slot.nodes[node_id], name)
+          if node_id >= 0 &&
+            node_id < slot.nodes.length() &&
+            slot.nodes[node_id] is Some(node) {
+            let p = resolve_node_param(node, name)
             let pid = slot.params.length()
             slot.params.push(p)
             slot.param_cache[key] = pid
@@ -1733,7 +1758,8 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn source_start(
   has_duration,
   duration,
 ) {
-  match self.get_node(ctx_id, node_id) {
+  let started = self.get_node(ctx_id, node_id)
+  match started {
     Some(BufferSource(n)) =>
       if has_duration {
         n.start(when~, offset~, duration~) catch {
@@ -1759,6 +1785,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn source_start(
         },
       )
     _ => ()
+  }
+  if started is Some(node) {
+    self.watch_source_ended(ctx_id, node_id, node)
   }
 }
 
@@ -2012,7 +2041,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn filter_get_frequ
   }
   match self.get_node(ctx_id, node_id) {
     Some(node) => {
-      let f_arr = @ArrayBuffer.Float32Array::new(len) catch {
+      let f_arr = @ArrayBuffer.Float32Array::from_floats(freq_hz[0:len]) catch {
         err => raise js_err_to_audio_error(err)
       }
       let m_arr = @ArrayBuffer.Float32Array::new(len) catch {
@@ -2021,7 +2050,6 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn filter_get_frequ
       let p_arr = @ArrayBuffer.Float32Array::new(len) catch {
         err => raise js_err_to_audio_error(err)
       }
-      write_f32_array_from_floats(f_arr, freq_hz, len)
       match node {
         BiquadFilter(n) =>
           n.get_frequency_response_f32(f_arr, m_arr, p_arr) catch {
@@ -2039,10 +2067,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn filter_get_frequ
           )
         _ => return
       }
-      for i = 0; i < len; i = i + 1 {
-        mag_out[i] = Float::from_double(m_arr.get(i))
-        phase_out[i] = Float::from_double(p_arr.get(i))
-      }
+      // One bulk FFI crossing per output array (no per-bin `get`).
+      ignore(m_arr.copy_to_floats(mag_out))
+      ignore(p_arr.copy_to_floats(phase_out))
     }
     None => ()
   }
@@ -2064,10 +2091,9 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn wave_shaper_set_
               "WaveShaper curve length must be >= 2",
             )
           }
-          let f32 = @ArrayBuffer.Float32Array::new(c.length()) catch {
+          let f32 = @ArrayBuffer.Float32Array::from_floats(c) catch {
             err => raise js_err_to_audio_error(err)
           }
-          write_f32_array_from_floats(f32, c, c.length())
           n.set_curve_f32(Some(f32))
         }
         None => n.set_curve_f32(None)
@@ -2507,7 +2533,7 @@ fn open_browser_pcm_stream(
       _ => @JsRuntime.undefined()
     }
     if !@JsRuntime.is_nullish(p) {
-      let ch_scratch_ref : Ref[Array[FixedArray[Double]]] = { val: [], }
+      let ch_scratch_ref : Ref[Array[FixedArray[Float]]] = { val: [], }
       let on_proc = @JsRuntime.from_fn1(fn(ev : @JsRuntime.Any) {
         let out_any = ev.get("outputBuffer")
         if @JsRuntime.is_nullish(out_any) {
@@ -2521,7 +2547,9 @@ fn open_browser_pcm_stream(
         }
         let mut scratch = ch_scratch_ref.val
         if scratch.length() != out_ch || scratch[0].length() != n {
-          scratch = Array::makei(out_ch, fn(_) { FixedArray::make(n, 0.0) })
+          scratch = Array::makei(out_ch, fn(_) {
+            FixedArray::make(n, Float::from_double(0.0))
+          })
           ch_scratch_ref.val = scratch
         }
         let ch_data : Array[@ArrayBuffer.Float32Array] = []
@@ -2534,24 +2562,24 @@ fn open_browser_pcm_stream(
             let base = state.read_pos * state.channels
             for c = 0; c < out_ch; c = c + 1 {
               scratch[c][i] = if c < state.channels {
-                state.ring[base + c].to_double()
+                state.ring[base + c]
               } else {
-                0.0
+                Float::from_double(0.0)
               }
             }
             state.read_pos = (state.read_pos + 1) % state.cap
             state.buffered -= 1
           } else {
             for c = 0; c < out_ch; c = c + 1 {
-              scratch[c][i] = 0.0
+              scratch[c][i] = Float::from_double(0.0)
             }
           }
         }
         for c = 0; c < out_ch; c = c + 1 {
-          ignore(
-            ch_data[c].as_any().call_method("set", [@JsRuntime.any(scratch[c])]) catch {
-              _ => @JsRuntime.undefined()
-            },
+          @JsRuntime.float32_array_copy_from_floats(
+            ch_data[c].as_any(),
+            scratch[c],
+            0,
           )
         }
       })

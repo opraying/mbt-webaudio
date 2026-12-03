@@ -499,6 +499,152 @@ fn eval_intrinsic_at(st : ParamState, t : Double) -> Double {
 }
 
 ///|
+/// Whether time `t` lies strictly past event `i` (so `eval_intrinsic_at` would
+/// fold it into the running value and continue). Monotonic in `t`.
+fn param_event_passed(
+  events : Array[ParamEvent],
+  i : Int32,
+  t : Double,
+) -> Bool {
+  match events[i] {
+    SetValue(_, st_t) => !(t < st_t)
+    LinearRamp(_, end_t) | ExponentialRamp(_, end_t) => !(t <= end_t)
+    SetTarget(_, st_t, _) =>
+      !(t < st_t) &&
+      i + 1 < events.length() &&
+      !(t < param_event_time(events[i + 1]))
+    SetValueCurve(_, st_t, dur) => !(t < st_t) && !(t <= st_t + dur)
+  }
+}
+
+///|
+/// Fold passed event `i` into the running `(value, prev_time)` pair.
+fn param_event_fold(
+  events : Array[ParamEvent],
+  i : Int32,
+  v : Double,
+  prev_t : Double,
+) -> (Double, Double) {
+  match events[i] {
+    SetValue(val, st_t) => (val, st_t)
+    LinearRamp(val, end_t) | ExponentialRamp(val, end_t) => (val, end_t)
+    SetTarget(target, st_t, tc) => {
+      let next_t = if i + 1 < events.length() {
+        param_event_time(events[i + 1])
+      } else {
+        prev_t
+      }
+      let nv = if tc <= 0.0 {
+        target
+      } else {
+        target + (v - target) * @math.exp(-(next_t - st_t) / tc)
+      }
+      (nv, next_t)
+    }
+    SetValueCurve(vals, st_t, dur) =>
+      (if vals.length() > 0 { vals[vals.length() - 1] } else { v }, st_t + dur)
+  }
+}
+
+///|
+/// Value at `t` given the cursor sits on the first not-yet-passed event `i`.
+fn param_event_value_at(
+  events : Array[ParamEvent],
+  i : Int32,
+  v : Double,
+  prev_t : Double,
+  t : Double,
+) -> Double {
+  if i >= events.length() {
+    return v
+  }
+  match events[i] {
+    SetValue(_, _) => v
+    LinearRamp(val, end_t) =>
+      if end_t <= prev_t {
+        val
+      } else {
+        let frac = clamp_d((t - prev_t) / (end_t - prev_t), 0.0, 1.0)
+        v + (val - v) * frac
+      }
+    ExponentialRamp(val, end_t) =>
+      if end_t <= prev_t || v == 0.0 || (v > 0.0) != (val > 0.0) {
+        val
+      } else {
+        let frac = clamp_d((t - prev_t) / (end_t - prev_t), 0.0, 1.0)
+        v * @math.pow(val / v, frac)
+      }
+    SetTarget(target, st_t, tc) =>
+      if t < st_t {
+        v
+      } else if tc <= 0.0 {
+        target
+      } else {
+        target + (v - target) * @math.exp(-(t - st_t) / tc)
+      }
+    SetValueCurve(vals, st_t, dur) =>
+      if t < st_t {
+        v
+      } else {
+        eval_curve_at(vals, st_t, dur, t)
+      }
+  }
+}
+
+///|
+/// Evaluate one 128-frame quantum of the intrinsic automation timeline into
+/// `out`, bit-identical to calling `eval_intrinsic_at` per sample but with a
+/// single monotonic event cursor (O(E + 128) instead of O(128 * E)). When the
+/// whole quantum falls strictly inside a constant gap before the next event,
+/// it is filled in O(1) event work.
+fn eval_intrinsic_block(
+  st : ParamState,
+  frame0 : Double,
+  sr : Double,
+  out : FixedArray[Double],
+) -> Unit {
+  let events = st.events
+  let n = events.length()
+  let mut v = st.initial_value
+  let mut prev_t = 0.0
+  let mut i = 0
+  let frames = if out.length() < RENDER_QUANTUM_FRAMES {
+    out.length()
+  } else {
+    RENDER_QUANTUM_FRAMES
+  }
+  for k = 0; k < frames; k = k + 1 {
+    let t = (frame0 + k.to_double()) / sr
+    while i < n && param_event_passed(events, i, t) {
+      let (nv, np) = param_event_fold(events, i, v, prev_t)
+      v = nv
+      prev_t = np
+      i += 1
+    }
+    if k == 0 {
+      let t_last = (frame0 + (frames - 1).to_double()) / sr
+      let holds = if i >= n {
+        true
+      } else {
+        match events[i] {
+          SetValue(_, st_t)
+          | SetTarget(_, st_t, _)
+          | SetValueCurve(_, st_t, _) => t_last < st_t
+          _ => false
+        }
+      }
+      if holds {
+        for j = 0; j < frames; j = j + 1 {
+          out[j] = v
+        }
+        return
+      }
+    }
+    out[k] = param_event_value_at(events, i, v, prev_t, t)
+  }
+}
+
+///|
 fn ParamState::schedule_set_value_at_time(
   self : ParamState,
   value : Double,

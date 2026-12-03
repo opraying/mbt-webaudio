@@ -148,14 +148,21 @@ pub impl AudioInputDriver for NullAudioInputDriver with fn open_input_stream(
 ///|
 /// Deterministic in-memory ring-buffered `AudioInputStreamHandle` for loopback
 /// capture, synthetic microphone feeds, and cross-platform testing.
+///
+/// The ring is a lock-free single-producer / single-consumer (SPSC) queue: the
+/// producer (`inject_samples`, e.g. a realtime capture tap thread) only writes
+/// ring slots and the monotonic `write_idx`, while the consumer
+/// (`pull_f32_samples`, e.g. the `AudioGraph` render thread) only writes the
+/// monotonic `read_idx`. No field is read-modify-written by both sides. On
+/// overflow the producer drops the newest incoming frames instead of touching
+/// the consumer's read cursor.
 pub struct LoopbackAudioInputStream {
   priv sample_rate_hz : Double
   priv channel_count : Int32
   priv cap_frames : Int32
   priv ring : FixedArray[Float]
-  priv mut read_pos : Int32
-  priv mut write_pos : Int32
-  priv mut buffered : Int32
+  priv mut write_idx : Int64
+  priv mut read_idx : Int64
   priv mut running : Bool
   priv mut closed : Bool
 }
@@ -178,17 +185,32 @@ pub fn LoopbackAudioInputStream::new(
     channel_count: ch,
     cap_frames: cap,
     ring: FixedArray::make(cap * ch, Float::from_double(0.0)),
-    read_pos: 0,
-    write_pos: 0,
-    buffered: 0,
+    write_idx: 0L,
+    read_idx: 0L,
     running: false,
     closed: false,
   }
 }
 
 ///|
-/// Push interleaved float32 samples into the loopback capture ring buffer.
-/// Returns the number of frames accepted (or `-1` if closed).
+/// Frames currently queued between the SPSC cursors, clamped to `[0, cap]`.
+fn LoopbackAudioInputStream::queued_frames(
+  self : LoopbackAudioInputStream,
+) -> Int32 {
+  let diff = self.write_idx - self.read_idx
+  if diff <= 0L {
+    0
+  } else if diff >= self.cap_frames.to_int64() {
+    self.cap_frames
+  } else {
+    diff.to_int()
+  }
+}
+
+///|
+/// Push interleaved float32 samples into the loopback capture ring buffer
+/// (SPSC producer side). Returns the number of frames accepted (or `-1` if
+/// closed); when the ring is full the newest incoming frames are dropped.
 pub fn LoopbackAudioInputStream::inject_samples(
   self : LoopbackAudioInputStream,
   samples : FixedArray[Float],
@@ -207,35 +229,28 @@ pub fn LoopbackAudioInputStream::inject_samples(
   if frames <= 0 {
     return 0
   }
-  let mut src_f = 0
-  let mut rem = frames
-  if rem >= self.cap_frames {
-    src_f = rem - self.cap_frames
-    rem = self.cap_frames
-    self.read_pos = 0
-    self.write_pos = 0
-    self.buffered = 0
-  } else {
-    let free_frames = self.cap_frames - self.buffered
-    if rem > free_frames {
-      let drop = rem - free_frames
-      self.read_pos = (self.read_pos + drop) % self.cap_frames
-      self.buffered -= drop
-    }
+  let cap = self.cap_frames
+  let w = self.write_idx
+  let free_frames = cap - self.queued_frames()
+  let accept = if frames < free_frames { frames } else { free_frames }
+  if accept <= 0 {
+    return 0
   }
-  for i = 0; i < rem; i = i + 1 {
-    let dst_base = self.write_pos * ch
-    let src_base = (src_f + i) * ch
+  let mut slot = (w % cap.to_int64()).to_int()
+  for i = 0; i < accept; i = i + 1 {
+    let dst_base = slot * ch
+    let src_base = i * ch
     for c = 0; c < ch; c = c + 1 {
       self.ring[dst_base + c] = samples[src_base + c]
     }
-    self.write_pos += 1
-    if self.write_pos >= self.cap_frames {
-      self.write_pos = 0
+    slot += 1
+    if slot >= cap {
+      slot = 0
     }
   }
-  self.buffered += rem
-  frames
+  // Publish only after the slots are written (single store, producer-owned).
+  self.write_idx = w + accept.to_int64()
+  accept
 }
 
 ///|
@@ -278,9 +293,8 @@ pub impl AudioInputStreamHandle for LoopbackAudioInputStream with fn resume_(
 pub impl AudioInputStreamHandle for LoopbackAudioInputStream with fn close(self) {
   self.running = false
   self.closed = true
-  self.buffered = 0
-  self.read_pos = 0
-  self.write_pos = 0
+  // Consumer-owned cursor only: drain everything queued so far.
+  self.read_idx = self.write_idx
 }
 
 ///|
@@ -292,25 +306,36 @@ pub impl AudioInputStreamHandle for LoopbackAudioInputStream with fn pull_f32_sa
   if self.closed {
     return -1
   }
-  if !self.running || max_frames <= 0 || self.buffered <= 0 {
+  if !self.running || max_frames <= 0 {
+    return 0
+  }
+  let avail = self.queued_frames()
+  if avail <= 0 {
     return 0
   }
   let ch = self.channel_count
+  let cap = self.cap_frames
   let cap_out = out.length() / ch
   let want = if max_frames < cap_out { max_frames } else { cap_out }
-  let take = if want < self.buffered { want } else { self.buffered }
+  let take = if want < avail { want } else { avail }
+  if take <= 0 {
+    return 0
+  }
+  let r = self.read_idx
+  let mut slot = (r % cap.to_int64()).to_int()
   for i = 0; i < take; i = i + 1 {
-    let src_base = self.read_pos * ch
+    let src_base = slot * ch
     let dst_base = i * ch
     for c = 0; c < ch; c = c + 1 {
       out[dst_base + c] = self.ring[src_base + c]
     }
-    self.read_pos += 1
-    if self.read_pos >= self.cap_frames {
-      self.read_pos = 0
+    slot += 1
+    if slot >= cap {
+      slot = 0
     }
   }
-  self.buffered -= take
+  // Release the slots back to the producer (single store, consumer-owned).
+  self.read_idx = r + take.to_int64()
   take
 }
 
@@ -321,7 +346,7 @@ pub impl AudioInputStreamHandle for LoopbackAudioInputStream with fn available_r
   if self.closed || !self.running {
     0
   } else {
-    self.buffered
+    self.queued_frames()
   }
 }
 

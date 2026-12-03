@@ -246,11 +246,23 @@ fn eval_biquad_frequency_response(
 }
 
 ///|
+/// Whether every entry of `buf` is exactly `0.0` (decayed filter state).
+fn all_zero_d(buf : FixedArray[Double]) -> Bool {
+  for i = 0; i < buf.length(); i = i + 1 {
+    if buf[i] != 0.0 {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn AudioGraph::process_biquad(
   self : AudioGraph,
   node : NodeRecord,
   st : BiquadState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   self.eval_param_block(st.freq_param, st.freq_buf)
   self.eval_param_block(st.detune_param, st.detune_buf)
@@ -259,6 +271,11 @@ fn AudioGraph::process_biquad(
   let ch = mixed.length()
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
+  }
+  // Idle: silent input and fully decayed (flushed-to-zero) state -> y == 0.
+  if mixed_silent && all_zero_d(st.z1) && all_zero_d(st.z2) {
+    node.silent_out = true
+    return
   }
   if st.z1.length() < ch {
     let old1 = st.z1
@@ -458,10 +475,32 @@ fn AudioGraph::process_iir(
   node : NodeRecord,
   st : IirState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   let ch = mixed.length()
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
+  }
+  if mixed_silent {
+    let mut idle = true
+    for h in st.x_hist {
+      if !all_zero_d(h) {
+        idle = false
+        break
+      }
+    }
+    if idle {
+      for h in st.y_hist {
+        if !all_zero_d(h) {
+          idle = false
+          break
+        }
+      }
+    }
+    if idle {
+      node.silent_out = true
+      return
+    }
   }
   let n_ff = st.ff.length()
   let n_fb = st.fb.length()
