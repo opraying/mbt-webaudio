@@ -150,6 +150,10 @@ case "${cmd}" in
     fi
     ;;
   test)
+    export OBJC2_ABORT_ON_RT_GIL="${OBJC2_ABORT_ON_RT_GIL:-1}"
+    export LINUX_ABORT_ON_RT_GIL="${LINUX_ABORT_ON_RT_GIL:-1}"
+    export WIN32_ABORT_ON_RT_GIL="${WIN32_ABORT_ON_RT_GIL:-1}"
+    export JNI_ABORT_ON_RT_GIL="${JNI_ABORT_ON_RT_GIL:-1}"
     NATIVE_MBT="${MBT_TARGET:-$(host_mbt_target)}"
     NATIVE_PKGS=()
     if ! has_explicit_pkg_arg "$@"; then

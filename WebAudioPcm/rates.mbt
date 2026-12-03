@@ -32,12 +32,10 @@ pub fn audio_rates() -> FixedArray[Int32] {
 ///|
 /// Return `true` when `rate` is one of the standard PCM streaming sample rates.
 pub fn audio_rate_ok(rate : Int32) -> Bool {
-  for r in audio_rates() {
-    if r == rate {
-      return true
-    }
+  match rate {
+    48000 | 44100 | 22050 | 11025 => true
+    _ => false
   }
-  false
 }
 
 ///|

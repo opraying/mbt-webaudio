@@ -269,21 +269,15 @@ pub fn encode_wav_pcm16(
     raise RangeError("sample count must be a positive multiple of channels")
   }
   let data_bytes = samples.length() * 2
-  let hdr = FixedArray::make(44, b'\x00')
-  write_wav_header(hdr, 1, channels, sample_rate, 16, data_bytes)
-  Bytes::makei(44 + data_bytes, fn(idx) {
-    if idx < 44 {
-      hdr[idx]
-    } else {
-      let off = idx - 44
-      let s16 = clamp_s16(samples[off >> 1].to_double()) & 0xffff
-      if (off & 1) == 0 {
-        (s16 & 0xff).to_byte()
-      } else {
-        ((s16 >> 8) & 0xff).to_byte()
-      }
-    }
-  })
+  let out = FixedArray::make(44 + data_bytes, b'\x00')
+  write_wav_header(out, 1, channels, sample_rate, 16, data_bytes)
+  for i = 0; i < samples.length(); i = i + 1 {
+    let s16 = clamp_s16(samples[i].to_double()) & 0xffff
+    let off = 44 + i * 2
+    out[off] = (s16 & 0xff).to_byte()
+    out[off + 1] = ((s16 >> 8) & 0xff).to_byte()
+  }
+  Bytes::from_array(out[:])
 }
 
 ///|
@@ -303,15 +297,15 @@ pub fn encode_wav_f32(
     raise RangeError("sample count must be a positive multiple of channels")
   }
   let data_bytes = samples.length() * 4
-  let hdr = FixedArray::make(44, b'\x00')
-  write_wav_header(hdr, 3, channels, sample_rate, 32, data_bytes)
-  Bytes::makei(44 + data_bytes, fn(idx) {
-    if idx < 44 {
-      hdr[idx]
-    } else {
-      let off = idx - 44
-      let bits = samples[off >> 2].reinterpret_as_uint()
-      ((bits >> ((off & 3) * 8)) & 0xffU).to_byte()
-    }
-  })
+  let out = FixedArray::make(44 + data_bytes, b'\x00')
+  write_wav_header(out, 3, channels, sample_rate, 32, data_bytes)
+  for i = 0; i < samples.length(); i = i + 1 {
+    let bits = samples[i].reinterpret_as_uint()
+    let off = 44 + i * 4
+    out[off] = (bits & 0xffU).to_byte()
+    out[off + 1] = ((bits >> 8) & 0xffU).to_byte()
+    out[off + 2] = ((bits >> 16) & 0xffU).to_byte()
+    out[off + 3] = ((bits >> 24) & 0xffU).to_byte()
+  }
+  Bytes::from_array(out[:])
 }

@@ -15,6 +15,10 @@ unset MOONCAKES_REGISTRY
 if [[ -z "${MOON_HOME:-}" && -d "${WS_ROOT}/mbt-platforms/local-registry/moon-home" ]]; then
   export MOON_HOME="${WS_ROOT}/mbt-platforms/local-registry/moon-home"
 fi
+export OBJC2_ABORT_ON_RT_GIL="${OBJC2_ABORT_ON_RT_GIL:-1}"
+export LINUX_ABORT_ON_RT_GIL="${LINUX_ABORT_ON_RT_GIL:-1}"
+export WIN32_ABORT_ON_RT_GIL="${WIN32_ABORT_ON_RT_GIL:-1}"
+export JNI_ABORT_ON_RT_GIL="${JNI_ABORT_ON_RT_GIL:-1}"
 
 usage() {
   cat <<'EOF'
@@ -179,7 +183,7 @@ else:
 ')"
   echo "    Simulator UDID: ${udid}"
   local out
-  out="$(xcrun simctl spawn "${udid}" "${exe}" "apple_audio_test.mbt:0-1")"
+  out="$(SIMCTL_CHILD_OBJC2_ABORT_ON_RT_GIL="${OBJC2_ABORT_ON_RT_GIL:-1}" xcrun simctl spawn "${udid}" "${exe}" "apple_audio_test.mbt:0-1")"
   echo "${out}"
   if ! printf '%s\n' "${out}" | grep -q '"ok":true.*"passed":15.*"failed":0'; then
     echo "error: iOS Simulator E2E did not report 15/15 ok" >&2
@@ -201,6 +205,7 @@ run_linux_docker() {
     -v "${moon_home_src}:/tmp/moon-home-src:ro" \
     -e "MBT_TARGET=linux" \
     -e "MBT_WEBAUDIO_EXPECT_PULSE=1" \
+    -e "LINUX_ABORT_ON_RT_GIL=${LINUX_ABORT_ON_RT_GIL:-1}" \
     "${img}" \
     bash -lc 'set -euo pipefail
       cp -a /tmp/moon-home-src /tmp/moon-home
@@ -387,6 +392,7 @@ JSEOF
 \$root = '${rdir}'
 \$env:MOON_HOME = "\$root\\moon_home"
 \$env:MBT_TARGET = 'windows'
+\$env:WIN32_ABORT_ON_RT_GIL = '1'
 
 \$bat = "\$root\\run_native.cmd"
 @"
@@ -482,7 +488,7 @@ EOF
     if [[ -n "${serial}" ]]; then
       echo "    Running on connected Android device: ${serial}"
       adb -s "${serial}" push "${bin}" /data/local/tmp/webaudio_android_e2e >/dev/null
-      adb -s "${serial}" shell "chmod +x /data/local/tmp/webaudio_android_e2e && /data/local/tmp/webaudio_android_e2e"
+      adb -s "${serial}" shell "chmod +x /data/local/tmp/webaudio_android_e2e && JNI_ABORT_ON_RT_GIL=1 /data/local/tmp/webaudio_android_e2e"
     fi
   fi
 }

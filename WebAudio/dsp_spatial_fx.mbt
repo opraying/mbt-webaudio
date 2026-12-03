@@ -99,13 +99,19 @@ fn AudioGraph::process_delay(
       }
     })
   }
+  node.silent_out = false
   let sr = self.sample_rate
   let rlen = st.ring_len
   let max_d = st.max_delay_time_s
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
     let wp = st.write_pos
     for c = 0; c < ch; c = c + 1 {
-      st.ring[c][wp] = mixed[c][i]
+      let raw = mixed[c][i]
+      st.ring[c][wp] = if !is_finite_d(raw) || raw.abs() < 1.0e-30 {
+        0.0
+      } else {
+        raw
+      }
     }
     if !st.in_cycle {
       let dt_s = clamp_d(st.delay_buf[i], 0.0, max_d)
@@ -159,6 +165,7 @@ fn AudioGraph::process_wave_shaper(
   node : NodeRecord,
   st : WaveShaperState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   let ch = mixed.length()
   if node.out_buf.length() != ch {
@@ -167,6 +174,11 @@ fn AudioGraph::process_wave_shaper(
   let curve = match st.curve {
     Some(c) if c.length() >= 2 => c
     _ => {
+      if mixed_silent {
+        node.silent_out = true
+        return
+      }
+      node.silent_out = false
       for c = 0; c < ch; c = c + 1 {
         let s = mixed[c]
         let d = node.out_buf[c]
@@ -177,6 +189,7 @@ fn AudioGraph::process_wave_shaper(
       return
     }
   }
+  node.silent_out = false
   if st.prev_sample.length() < ch {
     let old = st.prev_sample
     st.prev_sample = FixedArray::makei(ch, fn(i) {
@@ -407,9 +420,10 @@ fn AudioGraph::process_convolver(
     if node.out_buf.length() != out_ch {
       node.out_buf = alloc_planar(out_ch)
     }
-    clear_planar(node.out_buf)
+    node.silent_out = true
     return
   }
+  node.silent_out = false
   let out_ch = if in_ch == 1 && ir_ch == 1 { 1 } else { 2 }
   if node.out_buf.length() != out_ch {
     node.out_buf = alloc_planar(out_ch)
@@ -424,6 +438,8 @@ fn AudioGraph::process_convolver(
       st.hist[0][wp] = in_l[i]
       if in_ch >= 2 || ir_ch == 4 {
         st.hist[1][wp] = in_r[i]
+      } else if st.hist.length() > 1 {
+        st.hist[1][wp] = 0.0
       }
       if ir_ch == 4 {
         let mut acc_l = 0.0
@@ -480,6 +496,14 @@ fn AudioGraph::process_convolver(
       xi[i] = 0.0
     }
     fft_radix2_inplace(xr, xi)
+  }
+  if in_active == 1 && st.fdl_re.length() > 1 {
+    let xr1 = st.fdl_re[1][pos]
+    let xi1 = st.fdl_im[1][pos]
+    for i = 0; i < fft_n; i = i + 1 {
+      xr1[i] = 0.0
+      xi1[i] = 0.0
+    }
   }
   let acc_re = st.acc_re
   let acc_im = st.acc_im
@@ -564,11 +588,20 @@ fn AudioGraph::process_stereo_panner(
   node : NodeRecord,
   st : StereoPannerState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
-  self.eval_param_block(st.pan_param, st.pan_buf)
   if node.out_buf.length() != 2 {
     node.out_buf = alloc_planar(2)
   }
+  if mixed_silent {
+    if self.params[st.pan_param].inputs.length() > 0 {
+      self.eval_param_block(st.pan_param, st.pan_buf)
+    }
+    node.silent_out = true
+    return
+  }
+  node.silent_out = false
+  self.eval_param_block(st.pan_param, st.pan_buf)
   let out_l = node.out_buf[0]
   let out_r = node.out_buf[1]
   let half_pi = 0.5 * @math.PI
@@ -652,6 +685,17 @@ priv struct ListenerState {
   up_x : Int32
   up_y : Int32
   up_z : Int32
+  lx_buf : FixedArray[Double]
+  ly_buf : FixedArray[Double]
+  lz_buf : FixedArray[Double]
+  fx_buf : FixedArray[Double]
+  fy_buf : FixedArray[Double]
+  fz_buf : FixedArray[Double]
+  ux_buf : FixedArray[Double]
+  uy_buf : FixedArray[Double]
+  uz_buf : FixedArray[Double]
+  mut listener_const : Bool
+  mut rendered_quantum : Int64
 }
 
 ///|
@@ -676,15 +720,6 @@ priv struct Panner3DState {
   ox_buf : FixedArray[Double]
   oy_buf : FixedArray[Double]
   oz_buf : FixedArray[Double]
-  lx_buf : FixedArray[Double]
-  ly_buf : FixedArray[Double]
-  lz_buf : FixedArray[Double]
-  fx_buf : FixedArray[Double]
-  fy_buf : FixedArray[Double]
-  fz_buf : FixedArray[Double]
-  ux_buf : FixedArray[Double]
-  uy_buf : FixedArray[Double]
-  uz_buf : FixedArray[Double]
 }
 
 ///|
@@ -767,55 +802,89 @@ fn compute_cone_gain(
 }
 
 ///|
+fn AudioGraph::ensure_listener_evaluated(self : AudioGraph) -> ListenerState {
+  let l = self.listener_state
+  if l.rendered_quantum != self.quantum_seq {
+    self.eval_param_block(l.pos_x, l.lx_buf)
+    self.eval_param_block(l.pos_y, l.ly_buf)
+    self.eval_param_block(l.pos_z, l.lz_buf)
+    self.eval_param_block(l.fwd_x, l.fx_buf)
+    self.eval_param_block(l.fwd_y, l.fy_buf)
+    self.eval_param_block(l.fwd_z, l.fz_buf)
+    self.eval_param_block(l.up_x, l.ux_buf)
+    self.eval_param_block(l.up_y, l.uy_buf)
+    self.eval_param_block(l.up_z, l.uz_buf)
+    l.listener_const = is_block_constant(l.lx_buf) &&
+      is_block_constant(l.ly_buf) &&
+      is_block_constant(l.lz_buf) &&
+      is_block_constant(l.fx_buf) &&
+      is_block_constant(l.fy_buf) &&
+      is_block_constant(l.fz_buf) &&
+      is_block_constant(l.ux_buf) &&
+      is_block_constant(l.uy_buf) &&
+      is_block_constant(l.uz_buf)
+    l.rendered_quantum = self.quantum_seq
+  }
+  l
+}
+
+///|
 fn AudioGraph::process_panner_3d(
   self : AudioGraph,
   node : NodeRecord,
   st : Panner3DState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
+  if node.out_buf.length() != 2 {
+    node.out_buf = alloc_planar(2)
+  }
+  if mixed_silent {
+    if self.params[st.pos_x].inputs.length() > 0 {
+      self.eval_param_block(st.pos_x, st.px_buf)
+    }
+    if self.params[st.pos_y].inputs.length() > 0 {
+      self.eval_param_block(st.pos_y, st.py_buf)
+    }
+    if self.params[st.pos_z].inputs.length() > 0 {
+      self.eval_param_block(st.pos_z, st.pz_buf)
+    }
+    if self.params[st.ori_x].inputs.length() > 0 {
+      self.eval_param_block(st.ori_x, st.ox_buf)
+    }
+    if self.params[st.ori_y].inputs.length() > 0 {
+      self.eval_param_block(st.ori_y, st.oy_buf)
+    }
+    if self.params[st.ori_z].inputs.length() > 0 {
+      self.eval_param_block(st.ori_z, st.oz_buf)
+    }
+    node.silent_out = true
+    return
+  }
+  node.silent_out = false
   self.eval_param_block(st.pos_x, st.px_buf)
   self.eval_param_block(st.pos_y, st.py_buf)
   self.eval_param_block(st.pos_z, st.pz_buf)
   self.eval_param_block(st.ori_x, st.ox_buf)
   self.eval_param_block(st.ori_y, st.oy_buf)
   self.eval_param_block(st.ori_z, st.oz_buf)
-  let l = self.listener_state
-  self.eval_param_block(l.pos_x, st.lx_buf)
-  self.eval_param_block(l.pos_y, st.ly_buf)
-  self.eval_param_block(l.pos_z, st.lz_buf)
-  self.eval_param_block(l.fwd_x, st.fx_buf)
-  self.eval_param_block(l.fwd_y, st.fy_buf)
-  self.eval_param_block(l.fwd_z, st.fz_buf)
-  self.eval_param_block(l.up_x, st.ux_buf)
-  self.eval_param_block(l.up_y, st.uy_buf)
-  self.eval_param_block(l.up_z, st.uz_buf)
+  let l = self.ensure_listener_evaluated()
 
-  if node.out_buf.length() != 2 {
-    node.out_buf = alloc_planar(2)
-  }
   let out_l = node.out_buf[0]
   let out_r = node.out_buf[1]
   let half_pi = 0.5 * @math.PI
   let is_mono = mixed.length() <= 1
-  let all_const = is_block_constant(st.px_buf) &&
+  let all_const = l.listener_const &&
+    is_block_constant(st.px_buf) &&
     is_block_constant(st.py_buf) &&
     is_block_constant(st.pz_buf) &&
     is_block_constant(st.ox_buf) &&
     is_block_constant(st.oy_buf) &&
-    is_block_constant(st.oz_buf) &&
-    is_block_constant(st.lx_buf) &&
-    is_block_constant(st.ly_buf) &&
-    is_block_constant(st.lz_buf) &&
-    is_block_constant(st.fx_buf) &&
-    is_block_constant(st.fy_buf) &&
-    is_block_constant(st.fz_buf) &&
-    is_block_constant(st.ux_buf) &&
-    is_block_constant(st.uy_buf) &&
-    is_block_constant(st.uz_buf)
+    is_block_constant(st.oz_buf)
   if all_const {
-    let dx = st.px_buf[0] - st.lx_buf[0]
-    let dy = st.py_buf[0] - st.ly_buf[0]
-    let dz = st.pz_buf[0] - st.lz_buf[0]
+    let dx = st.px_buf[0] - l.lx_buf[0]
+    let dy = st.py_buf[0] - l.ly_buf[0]
+    let dz = st.pz_buf[0] - l.lz_buf[0]
     let dist = (dx * dx + dy * dy + dz * dz).sqrt()
     let dist_gain = compute_distance_gain(
       st.distance_model,
@@ -834,12 +903,12 @@ fn AudioGraph::process_panner_3d(
       -dz,
     )
     let total_gain = dist_gain * cone_gain
-    let fx = st.fx_buf[0]
-    let fy = st.fy_buf[0]
-    let fz = st.fz_buf[0]
-    let ux = st.ux_buf[0]
-    let uy = st.uy_buf[0]
-    let uz = st.uz_buf[0]
+    let fx = l.fx_buf[0]
+    let fy = l.fy_buf[0]
+    let fz = l.fz_buf[0]
+    let ux = l.ux_buf[0]
+    let uy = l.uy_buf[0]
+    let uz = l.uz_buf[0]
     let rx = fy * uz - fz * uy
     let ry = fz * ux - fx * uz
     let rz = fx * uy - fy * ux
@@ -898,9 +967,9 @@ fn AudioGraph::process_panner_3d(
     return
   }
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-    let dx = st.px_buf[i] - st.lx_buf[i]
-    let dy = st.py_buf[i] - st.ly_buf[i]
-    let dz = st.pz_buf[i] - st.lz_buf[i]
+    let dx = st.px_buf[i] - l.lx_buf[i]
+    let dy = st.py_buf[i] - l.ly_buf[i]
+    let dz = st.pz_buf[i] - l.lz_buf[i]
     let dist = (dx * dx + dy * dy + dz * dz).sqrt()
     let dist_gain = compute_distance_gain(
       st.distance_model,
@@ -921,12 +990,12 @@ fn AudioGraph::process_panner_3d(
     let total_gain = dist_gain * cone_gain
 
     // Listener right = forward x up
-    let fx = st.fx_buf[i]
-    let fy = st.fy_buf[i]
-    let fz = st.fz_buf[i]
-    let ux = st.ux_buf[i]
-    let uy = st.uy_buf[i]
-    let uz = st.uz_buf[i]
+    let fx = l.fx_buf[i]
+    let fy = l.fy_buf[i]
+    let fz = l.fz_buf[i]
+    let ux = l.ux_buf[i]
+    let uy = l.uy_buf[i]
+    let uz = l.uz_buf[i]
     let rx = fy * uz - fz * uy
     let ry = fz * ux - fx * uz
     let rz = fx * uy - fy * ux
@@ -1007,8 +1076,9 @@ fn AudioGraph::process_compressor(
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
   }
+  node.silent_out = false
   let sr = self.sample_rate
-  let mut env = st.env_db
+  let mut env = if is_finite_d(st.env_db) { st.env_db } else { -120.0 }
   let mut last_red = 0.0
   let db_per_ln = 8.685889638065035
   let ln_per_db = 0.11512925464970229
@@ -1034,7 +1104,7 @@ fn AudioGraph::process_compressor(
       let mut peak = 0.0
       for c = 0; c < ch; c = c + 1 {
         let a = mixed[c][i].abs()
-        if a > peak {
+        if is_finite_d(a) && a > peak {
           peak = a
         }
       }
@@ -1048,6 +1118,9 @@ fn AudioGraph::process_compressor(
       } else {
         env = alpha_r * env + one_m_r * in_db
       }
+      if !is_finite_d(env) {
+        env = -120.0
+      }
       let over = env - thresh
       let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
         let x = over + half_knee
@@ -1057,10 +1130,19 @@ fn AudioGraph::process_compressor(
       } else {
         0.0
       }
-      last_red = gr_db
-      let gain = if gr_db == 0.0 { 1.0 } else { @math.exp(gr_db * ln_per_db) }
+      last_red = if is_finite_d(gr_db) { gr_db } else { 0.0 }
+      let gain = if last_red == 0.0 {
+        1.0
+      } else {
+        @math.exp(last_red * ln_per_db)
+      }
       for c = 0; c < ch; c = c + 1 {
-        node.out_buf[c][i] = mixed[c][i] * gain
+        let sample = mixed[c][i]
+        node.out_buf[c][i] = if is_finite_d(sample) {
+          sample * gain
+        } else {
+          0.0
+        }
       }
     }
   } else {
@@ -1068,7 +1150,7 @@ fn AudioGraph::process_compressor(
       let mut peak = 0.0
       for c = 0; c < ch; c = c + 1 {
         let a = mixed[c][i].abs()
-        if a > peak {
+        if is_finite_d(a) && a > peak {
           peak = a
         }
       }
@@ -1097,6 +1179,9 @@ fn AudioGraph::process_compressor(
       } else {
         env = alpha_r * env + (1.0 - alpha_r) * in_db
       }
+      if !is_finite_d(env) {
+        env = -120.0
+      }
       let over = env - thresh
       let half_knee = 0.5 * knee
       let gr_db = if knee > 0.0 && over > -half_knee && over < half_knee {
@@ -1108,10 +1193,19 @@ fn AudioGraph::process_compressor(
       } else {
         0.0
       }
-      last_red = gr_db
-      let gain = if gr_db == 0.0 { 1.0 } else { @math.exp(gr_db * ln_per_db) }
+      last_red = if is_finite_d(gr_db) { gr_db } else { 0.0 }
+      let gain = if last_red == 0.0 {
+        1.0
+      } else {
+        @math.exp(last_red * ln_per_db)
+      }
       for c = 0; c < ch; c = c + 1 {
-        node.out_buf[c][i] = mixed[c][i] * gain
+        let sample = mixed[c][i]
+        node.out_buf[c][i] = if is_finite_d(sample) {
+          sample * gain
+        } else {
+          0.0
+        }
       }
     }
   }

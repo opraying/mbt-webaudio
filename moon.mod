@@ -11,7 +11,7 @@
 
 name = "opraying/webaudio"
 
-version = "0.5.1"
+version = "0.5.2"
 
 repository = "https://github.com/opraying/mbt-webaudio"
 

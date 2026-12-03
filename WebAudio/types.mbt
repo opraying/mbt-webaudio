@@ -11,7 +11,7 @@ pub const RENDER_QUANTUM_FRAMES : Int32 = 128
 ///|
 /// Return the `opraying/webaudio` module version string.
 pub fn version() -> String {
-  "0.5.1"
+  "0.5.2"
 }
 
 ///|

@@ -1,7 +1,6 @@
 // W3C Web Audio 1.1 typed API, backend trait, pure-MoonBit 128-frame DSP engine,
 // PCM output driver contract, and session/host bridge (`native+js`, zero FFI).
 import {
-  "opraying/webaudio/WebAudioPcm" @pcm,
   "moonbitlang/core/debug",
   "moonbitlang/core/math",
 }

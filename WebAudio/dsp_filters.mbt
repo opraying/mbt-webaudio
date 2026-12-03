@@ -15,6 +15,15 @@ priv struct BiquadCoeffs {
 }
 
 ///|
+fn sanitize_filter_state(v : Double) -> Double {
+  if !is_finite_d(v) || v.abs() < 1.0e-30 {
+    0.0
+  } else {
+    v
+  }
+}
+
+///|
 fn compute_biquad_coeffs(
   ty : BiquadFilterType,
   sample_rate : Double,
@@ -24,12 +33,31 @@ fn compute_biquad_coeffs(
   gain_db : Double,
 ) -> BiquadCoeffs {
   let nyquist = sample_rate * 0.5
-  let computed_freq = if detune_cents == 0.0 {
+  let safe_detune = if is_finite_d(detune_cents) {
+    clamp_d(detune_cents, -120000.0, 120000.0)
+  } else {
+    0.0
+  }
+  let safe_gain_db = if is_finite_d(gain_db) {
+    clamp_d(gain_db, -1200.0, 1200.0)
+  } else {
+    0.0
+  }
+  let safe_q_db = if is_finite_d(q_val) {
+    clamp_d(q_val, -1200.0, 1200.0)
+  } else {
+    0.0
+  }
+  let computed_freq = if safe_detune == 0.0 {
     freq_hz
   } else {
-    freq_hz * @math.pow(2.0, detune_cents / 1200.0)
+    freq_hz * @math.pow(2.0, safe_detune / 1200.0)
   }
-  let f = clamp_d(computed_freq, 0.0, nyquist)
+  let f = if is_finite_d(computed_freq) {
+    clamp_d(computed_freq, 0.0, nyquist)
+  } else {
+    0.0
+  }
   let norm_f = f / nyquist
   if norm_f <= 0.0 {
     return match ty {
@@ -41,7 +69,7 @@ fn compute_biquad_coeffs(
       Peaking => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       Lowshelf => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       Highshelf => {
-        let a = @math.pow(10.0, gain_db / 20.0)
+        let a = @math.pow(10.0, safe_gain_db / 20.0)
         { b0: a, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       }
     }
@@ -55,7 +83,7 @@ fn compute_biquad_coeffs(
       Allpass => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       Peaking => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       Lowshelf => {
-        let a = @math.pow(10.0, gain_db / 20.0)
+        let a = @math.pow(10.0, safe_gain_db / 20.0)
         { b0: a, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
       }
       Highshelf => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
@@ -64,15 +92,15 @@ fn compute_biquad_coeffs(
   let w0 = @math.PI * norm_f
   let cos_w0 = @math.cos(w0)
   let sin_w0 = @math.sin(w0)
-  let a_amp = @math.pow(10.0, gain_db / 40.0)
+  let a_amp = @math.pow(10.0, safe_gain_db / 40.0)
   let (b0, b1, b2, a0, a1, a2) = match ty {
     Lowpass => {
-      let alpha = sin_w0 / (2.0 * @math.pow(10.0, q_val / 20.0))
+      let alpha = sin_w0 / (2.0 * @math.pow(10.0, safe_q_db / 20.0))
       let one_m = 1.0 - cos_w0
       (0.5 * one_m, one_m, 0.5 * one_m, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
     }
     Highpass => {
-      let alpha = sin_w0 / (2.0 * @math.pow(10.0, q_val / 20.0))
+      let alpha = sin_w0 / (2.0 * @math.pow(10.0, safe_q_db / 20.0))
       let one_p = 1.0 + cos_w0
       (
         0.5 * one_p,
@@ -284,6 +312,7 @@ fn AudioGraph::process_biquad(
       st.cached_coeffs = computed
       computed
     }
+    node.silent_out = false
     for c = 0; c < ch; c = c + 1 {
       let s = mixed[c]
       let d = node.out_buf[c]
@@ -296,10 +325,11 @@ fn AudioGraph::process_biquad(
         z2 = c0.b2 * x - c0.a2 * y
         d[i] = y
       }
-      st.z1[c] = z1
-      st.z2[c] = z2
+      st.z1[c] = sanitize_filter_state(z1)
+      st.z2[c] = sanitize_filter_state(z2)
     }
   } else {
+    node.silent_out = false
     for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
       let cf = compute_biquad_coeffs(
         st.filter_type,
@@ -316,6 +346,10 @@ fn AudioGraph::process_biquad(
         st.z2[c] = cf.b2 * x - cf.a2 * y
         node.out_buf[c][i] = y
       }
+    }
+    for c = 0; c < ch; c = c + 1 {
+      st.z1[c] = sanitize_filter_state(st.z1[c])
+      st.z2[c] = sanitize_filter_state(st.z2[c])
     }
   }
 }
@@ -449,6 +483,7 @@ fn AudioGraph::process_iir(
       }
     })
   }
+  node.silent_out = false
   for c = 0; c < ch; c = c + 1 {
     let xh = st.x_hist[c]
     let yh = st.y_hist[c]
@@ -477,6 +512,9 @@ fn AudioGraph::process_iir(
         yh[0] = y
       }
       dst[i] = y
+    }
+    for j = 0; j < n_fb; j = j + 1 {
+      yh[j] = sanitize_filter_state(yh[j])
     }
   }
 }

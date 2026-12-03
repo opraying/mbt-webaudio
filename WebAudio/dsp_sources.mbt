@@ -16,12 +16,21 @@ fn AudioGraph::process_gain(
   node : NodeRecord,
   st : GainState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
-  self.eval_param_block(st.gain_param, st.gain_buf)
   let ch = mixed.length()
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
   }
+  if mixed_silent {
+    if self.params[st.gain_param].inputs.length() > 0 {
+      self.eval_param_block(st.gain_param, st.gain_buf)
+    }
+    node.silent_out = true
+    return
+  }
+  node.silent_out = false
+  self.eval_param_block(st.gain_param, st.gain_buf)
   let g = st.gain_buf
   for c = 0; c < ch; c = c + 1 {
     let s = mixed[c]
@@ -55,20 +64,17 @@ fn AudioGraph::process_constant_source(
   }
   let out = node.out_buf[0]
   if !st.started || st.ended {
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      out[i] = 0.0
-    }
+    node.silent_out = true
     return
   }
   let base_frame = self.current_frame
   if st.has_stop && base_frame >= st.stop_frame {
     st.ended = true
-    self.ended_sources.push(node_id)
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      out[i] = 0.0
-    }
+    self.queue_ended_source(node_id, node)
+    node.silent_out = true
     return
   }
+  node.silent_out = false
   self.eval_param_block(st.offset_param, st.offset_buf)
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
     let f = base_frame + i.to_int64()
@@ -81,7 +87,7 @@ fn AudioGraph::process_constant_source(
   if st.has_stop &&
     base_frame + RENDER_QUANTUM_FRAMES.to_int64() >= st.stop_frame {
     st.ended = true
-    self.ended_sources.push(node_id)
+    self.queue_ended_source(node_id, node)
   }
 }
 
@@ -214,20 +220,17 @@ fn AudioGraph::process_osc(
   }
   let out = node.out_buf[0]
   if !st.started || st.ended {
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      out[i] = 0.0
-    }
+    node.silent_out = true
     return
   }
   let base_frame = self.current_frame
   if st.has_stop && base_frame >= st.stop_frame {
     st.ended = true
-    self.ended_sources.push(node_id)
-    for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      out[i] = 0.0
-    }
+    self.queue_ended_source(node_id, node)
+    node.silent_out = true
     return
   }
+  node.silent_out = false
   self.eval_param_block(st.freq_param, st.freq_buf)
   self.eval_param_block(st.detune_param, st.detune_buf)
   let sr = self.sample_rate
@@ -273,7 +276,7 @@ fn AudioGraph::process_osc(
     if st.has_stop &&
       base_frame + RENDER_QUANTUM_FRAMES.to_int64() >= st.stop_frame {
       st.ended = true
-      self.ended_sources.push(node_id)
+      self.queue_ended_source(node_id, node)
     }
     return
   }
@@ -332,7 +335,7 @@ fn AudioGraph::process_osc(
   if st.has_stop &&
     base_frame + RENDER_QUANTUM_FRAMES.to_int64() >= st.stop_frame {
     st.ended = true
-    self.ended_sources.push(node_id)
+    self.queue_ended_source(node_id, node)
   }
 }
 
@@ -356,6 +359,7 @@ priv struct BufferSourceState {
   mut read_pos : Double
   mut offset_initialized : Bool
   mut start_offset_s : Double
+  mut entered_loop : Bool
   mut ended : Bool
 }
 
@@ -427,7 +431,14 @@ fn AudioGraph::process_buffer_source(
       if node.out_buf.length() != 1 {
         node.out_buf = alloc_planar(1)
       }
-      clear_planar(node.out_buf)
+      if st.started &&
+        !st.ended &&
+        st.has_stop &&
+        self.current_frame + RENDER_QUANTUM_FRAMES.to_int64() >= st.stop_frame {
+        st.ended = true
+        self.queue_ended_source(node_id, node)
+      }
+      node.silent_out = true
       return
     }
   }
@@ -436,14 +447,14 @@ fn AudioGraph::process_buffer_source(
     node.out_buf = alloc_planar(ch)
   }
   if !st.started || st.ended {
-    clear_planar(node.out_buf)
+    node.silent_out = true
     return
   }
   let base_frame = self.current_frame
   if st.has_stop && base_frame >= st.stop_frame {
     st.ended = true
-    self.ended_sources.push(node_id)
-    clear_planar(node.out_buf)
+    self.queue_ended_source(node_id, node)
+    node.silent_out = true
     return
   }
   self.eval_param_block(st.playback_rate_param, st.rate_buf)
@@ -452,10 +463,11 @@ fn AudioGraph::process_buffer_source(
   let buf_len = buf.length()
   if buf_len <= 0 {
     st.ended = true
-    self.ended_sources.push(node_id)
-    clear_planar(node.out_buf)
+    self.queue_ended_source(node_id, node)
+    node.silent_out = true
     return
   }
+  node.silent_out = false
   let buf_len_d = buf_len.to_double()
   let ctx_sr = self.sample_rate
   let rate_ratio = buf_sr / ctx_sr
@@ -538,10 +550,13 @@ fn AudioGraph::process_buffer_source(
       continue
     }
     if valid_loop {
+      if st.read_pos >= loop_s {
+        st.entered_loop = true
+      }
       if st.read_pos >= loop_e {
         st.read_pos = wrap_loop_pos(st.read_pos, loop_s, loop_len)
       } else if st.read_pos < loop_s {
-        if start_offset_frames >= loop_s {
+        if st.entered_loop {
           st.read_pos = wrap_loop_pos(st.read_pos, loop_s, loop_len)
         } else if st.read_pos < 0.0 {
           st.ended = true
@@ -607,7 +622,7 @@ fn AudioGraph::process_buffer_source(
       base_frame + RENDER_QUANTUM_FRAMES.to_int64() >= st.stop_frame
     ) {
     st.ended = true
-    self.ended_sources.push(node_id)
+    self.queue_ended_source(node_id, node)
   }
 }
 
@@ -634,7 +649,7 @@ fn AudioGraph::process_media_stream_source(
     node.out_buf = alloc_planar(ch)
   }
   if st.closed {
-    clear_planar(node.out_buf)
+    node.silent_out = true
     return
   }
   let eff_in_sr = if is_finite_d(st.in_sr) && st.in_sr > 0.0 {
@@ -696,7 +711,7 @@ fn AudioGraph::process_media_stream_source(
         st.closed = true
         st.ring_frames = 0
         st.read_pos = 0.0
-        clear_planar(node.out_buf)
+        node.silent_out = true
         return
       }
       if dropped == 0 {
@@ -716,7 +731,7 @@ fn AudioGraph::process_media_stream_source(
       st.closed = true
       st.ring_frames = 0
       st.read_pos = 0.0
-      clear_planar(node.out_buf)
+      node.silent_out = true
       return
     }
     if got > 0 {
@@ -741,9 +756,10 @@ fn AudioGraph::process_media_stream_source(
   }
   let avail = st.ring_frames
   if avail <= 0 {
-    clear_planar(node.out_buf)
+    node.silent_out = true
     return
   }
+  node.silent_out = false
   if (ratio - 1.0).abs() <= 1.0e-6 {
     let start_f = st.read_pos.floor().to_int()
     for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {

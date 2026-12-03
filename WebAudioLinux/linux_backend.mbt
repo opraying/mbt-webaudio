@@ -224,7 +224,13 @@ pub impl @WebAudio.AudioOutputStreamHandle for LinuxAudioStream with fn push_f32
   self,
   pcm_le,
 ) {
-  self.inner.push_f32_bytes(pcm_le.to_owned())
+  let owned = if pcm_le.start_offset() == 0 &&
+    pcm_le.length() == pcm_le.data().length() {
+    pcm_le.data()
+  } else {
+    pcm_le.to_owned()
+  }
+  self.inner.push_f32_bytes(owned)
 }
 
 ///|

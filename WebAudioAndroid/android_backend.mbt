@@ -223,7 +223,19 @@ pub impl @WebAudio.AudioOutputStreamHandle for AndroidAudioStream with fn push_f
   self,
   pcm_le,
 ) {
-  self.inner.push_f32_bytes(pcm_le.to_owned()) catch {
+  let ch = self.inner.channels()
+  if ch <= 0 || pcm_le.length() <= 0 {
+    return 0
+  }
+  let frames = pcm_le.length() / (ch * 4)
+  if frames <= 0 {
+    return 0
+  }
+  self.inner.push_f32_bytes(
+    pcm_le.data(),
+    byte_offset=pcm_le.start_offset(),
+    frame_count=frames,
+  ) catch {
     _ => 0
   }
 }
@@ -574,12 +586,24 @@ pub impl @WebAudio.AudioCodecDriver for AndroidAudioCodec with fn decode_audio_b
       "MediaCodec decoded empty audio stream",
     )
   }
-  let arr = FixedArray::makei(pcm.length(), fn(i) { pcm[i] })
-  @WebAudio.AudioBuffer::from_interleaved_f32(
-    arr[:],
+  let frames = pcm.length() / dec_ch
+  if frames < 1 {
+    raise @WebAudio.AudioError::EncodingError(
+      "MediaCodec decoded empty audio stream",
+    )
+  }
+  let out = @WebAudio.AudioBuffer::new(
     number_of_channels=dec_ch,
+    length=frames,
     sample_rate=dec_sr.to_double(),
   )
+  for c = 0; c < dec_ch; c = c + 1 {
+    let plane = out.get_channel_data(c)
+    for f = 0; f < frames; f = f + 1 {
+      plane[f] = pcm[f * dec_ch + c]
+    }
+  }
+  out
 }
 
 ///|

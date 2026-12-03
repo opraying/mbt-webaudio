@@ -23,6 +23,7 @@ priv struct AnalyserState {
   mut window : FixedArray[Double]
   mut fft_re : FixedArray[Double]
   mut fft_im : FixedArray[Double]
+  mut silent_ring_frames : Int32
 }
 
 ///|
@@ -44,7 +45,8 @@ fn AnalyserState::ensure_fft_updated(
     if idx < 0 {
       idx += rlen
     }
-    re[i] = self.ring[idx] * win[i]
+    let sample = self.ring[idx]
+    re[i] = if is_finite_d(sample) { sample * win[i] } else { 0.0 }
     im[i] = 0.0
   }
   fft_radix2_inplace(re, im)
@@ -54,8 +56,17 @@ fn AnalyserState::ensure_fft_updated(
   let sm = self.smoothing
   let one_minus_sm = 1.0 - sm
   for k = 0; k < bins; k = k + 1 {
-    let mag = (re[k] * re[k] + im[k] * im[k]).sqrt() * inv_n
-    self.smoothed_mag[k] = sm * self.smoothed_mag[k] + one_minus_sm * mag
+    let rk = re[k]
+    let ik = im[k]
+    let raw_mag = (rk * rk + ik * ik).sqrt() * inv_n
+    let mag = if is_finite_d(raw_mag) { raw_mag } else { 0.0 }
+    let prev = if is_finite_d(self.smoothed_mag[k]) {
+      self.smoothed_mag[k]
+    } else {
+      0.0
+    }
+    let next_mag = sm * prev + one_minus_sm * mag
+    self.smoothed_mag[k] = if is_finite_d(next_mag) { next_mag } else { 0.0 }
   }
   self.last_fft_quantum = quantum_seq
 }
@@ -150,11 +161,28 @@ fn AudioGraph::process_analyser(
   node : NodeRecord,
   st : AnalyserState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
   let ch = mixed.length()
   if node.out_buf.length() != ch {
     node.out_buf = alloc_planar(ch)
   }
+  let rlen = st.ring_len
+  if mixed_silent {
+    node.silent_out = true
+    if st.silent_ring_frames < rlen {
+      for _i = 0; _i < RENDER_QUANTUM_FRAMES; _i = _i + 1 {
+        st.ring[st.write_pos] = 0.0
+        st.write_pos = (st.write_pos + 1) % rlen
+      }
+      st.silent_ring_frames += RENDER_QUANTUM_FRAMES
+    } else {
+      st.write_pos = (st.write_pos + RENDER_QUANTUM_FRAMES) % rlen
+    }
+    return
+  }
+  node.silent_out = false
+  st.silent_ring_frames = 0
   for c = 0; c < ch; c = c + 1 {
     let s = mixed[c]
     let d = node.out_buf[c]
@@ -163,9 +191,9 @@ fn AudioGraph::process_analyser(
     }
   }
   downmix_mono(mixed, st.mono_tmp)
-  let rlen = st.ring_len
   for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-    st.ring[st.write_pos] = st.mono_tmp[i]
+    let v = st.mono_tmp[i]
+    st.ring[st.write_pos] = if is_finite_d(v) { v } else { 0.0 }
     st.write_pos = (st.write_pos + 1) % rlen
   }
 }
@@ -192,7 +220,16 @@ fn AudioGraph::process_splitter(
   node : NodeRecord,
   st : SplitterState,
   mixed : Array[FixedArray[Double]],
+  mixed_silent : Bool,
 ) -> Unit {
+  if mixed_silent {
+    node.silent_out = true
+    if st.num_outputs > 0 {
+      node.out_buf = st.out_ports[0]
+    }
+    return
+  }
+  node.silent_out = false
   let in_ch = mixed.length()
   for p = 0; p < st.num_outputs; p = p + 1 {
     let dst = st.out_ports[p][0]
@@ -222,7 +259,7 @@ fn AudioGraph::process_merger(
   if node.out_buf.length() != n {
     node.out_buf = alloc_planar(n)
   }
-  clear_planar(node.out_buf)
+  let mut any_active = false
   let mono_tmp = st.mono_scratch
   for edge in node.inputs {
     let port = edge.dst_input
@@ -230,10 +267,27 @@ fn AudioGraph::process_merger(
       continue
     }
     let src_planar = self.pull_node_output(edge.src_id, edge.src_output)
+    let src_node = self.nodes[edge.src_id]
+    let src_silent = if src_node.in_progress {
+      match src_node.kind {
+        Delay(_) => false
+        _ => true
+      }
+    } else {
+      src_node.silent_out
+    }
+    if src_silent {
+      continue
+    }
+    if !any_active {
+      clear_planar(node.out_buf)
+      any_active = true
+    }
     downmix_mono(src_planar, mono_tmp)
     let dst = node.out_buf[port]
     for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
       dst[i] += mono_tmp[i]
     }
   }
+  node.silent_out = !any_active
 }

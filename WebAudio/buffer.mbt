@@ -451,27 +451,138 @@ pub fn decode_wav_bytes(data : BytesView) -> AudioBuffer raise AudioError {
 }
 
 ///|
+fn buf_write_u16_le(out : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  out[off] = (v & 0xff).to_byte()
+  out[off + 1] = ((v >> 8) & 0xff).to_byte()
+}
+
+///|
+fn buf_write_u32_le(out : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  out[off] = (v & 0xffU).to_byte()
+  out[off + 1] = ((v >> 8) & 0xffU).to_byte()
+  out[off + 2] = ((v >> 16) & 0xffU).to_byte()
+  out[off + 3] = ((v >> 24) & 0xffU).to_byte()
+}
+
+///|
+fn buf_write_wav_header(
+  out : FixedArray[Byte],
+  audio_format : Int32,
+  channels : Int32,
+  sample_rate : Int32,
+  bits_per_sample : Int32,
+  data_bytes : Int32,
+) -> Unit {
+  out[0] = b'R'
+  out[1] = b'I'
+  out[2] = b'F'
+  out[3] = b'F'
+  buf_write_u32_le(out, 4, (36 + data_bytes).reinterpret_as_uint())
+  out[8] = b'W'
+  out[9] = b'A'
+  out[10] = b'V'
+  out[11] = b'E'
+  out[12] = b'f'
+  out[13] = b'm'
+  out[14] = b't'
+  out[15] = b' '
+  buf_write_u32_le(out, 16, 16U)
+  buf_write_u16_le(out, 20, audio_format)
+  buf_write_u16_le(out, 22, channels)
+  buf_write_u32_le(out, 24, sample_rate.reinterpret_as_uint())
+  let block_align = channels * (bits_per_sample / 8)
+  buf_write_u32_le(out, 28, (sample_rate * block_align).reinterpret_as_uint())
+  buf_write_u16_le(out, 32, block_align)
+  buf_write_u16_le(out, 34, bits_per_sample)
+  out[36] = b'd'
+  out[37] = b'a'
+  out[38] = b't'
+  out[39] = b'a'
+  buf_write_u32_le(out, 40, data_bytes.reinterpret_as_uint())
+}
+
+///|
+fn buf_clamp_s16(v : Double) -> Int32 {
+  let scaled = (v * 32768.0).round().to_int()
+  if scaled < -32768 {
+    -32768
+  } else if scaled > 32767 {
+    32767
+  } else {
+    scaled
+  }
+}
+
+///|
 /// Encode an `AudioBuffer` into a 16-bit PCM RIFF/WAVE byte array.
 pub fn encode_audio_buffer_wav(buf : AudioBuffer) -> Bytes raise AudioError {
-  let interleaved = buf.to_interleaved_f32()
-  @pcm.encode_wav_pcm16(
-    interleaved[:],
-    sample_rate=buf.sample_rate_hz.round().to_int(),
-    channels=buf.channels.length(),
-  ) catch {
-    err => raise EncodingError("\{err}")
+  let channels = buf.channels.length()
+  let frames = buf.frame_count
+  let sample_rate = buf.sample_rate_hz.round().to_int()
+  if channels < 1 || channels > 32 {
+    raise EncodingError(
+      "RangeError: channels must be in 1..=32 (got \{channels})",
+    )
   }
+  if sample_rate <= 0 {
+    raise EncodingError(
+      "RangeError: sample_rate must be > 0 (got \{sample_rate})",
+    )
+  }
+  if frames < 1 {
+    raise EncodingError(
+      "RangeError: sample count must be a positive multiple of channels",
+    )
+  }
+  let data_bytes = frames * channels * 2
+  let out = FixedArray::make(44 + data_bytes, b'\x00')
+  buf_write_wav_header(out, 1, channels, sample_rate, 16, data_bytes)
+  let mut off = 44
+  for f = 0; f < frames; f = f + 1 {
+    for c = 0; c < channels; c = c + 1 {
+      let s16 = buf_clamp_s16(buf.channels[c][f].to_double()) & 0xffff
+      out[off] = (s16 & 0xff).to_byte()
+      out[off + 1] = ((s16 >> 8) & 0xff).to_byte()
+      off += 2
+    }
+  }
+  Bytes::from_array(out[:])
 }
 
 ///|
 /// Encode an `AudioBuffer` into a 32-bit IEEE float RIFF/WAVE byte array.
 pub fn encode_audio_buffer_wav_f32(buf : AudioBuffer) -> Bytes raise AudioError {
-  let interleaved = buf.to_interleaved_f32()
-  @pcm.encode_wav_f32(
-    interleaved[:],
-    sample_rate=buf.sample_rate_hz.round().to_int(),
-    channels=buf.channels.length(),
-  ) catch {
-    err => raise EncodingError("\{err}")
+  let channels = buf.channels.length()
+  let frames = buf.frame_count
+  let sample_rate = buf.sample_rate_hz.round().to_int()
+  if channels < 1 || channels > 32 {
+    raise EncodingError(
+      "RangeError: channels must be in 1..=32 (got \{channels})",
+    )
   }
+  if sample_rate <= 0 {
+    raise EncodingError(
+      "RangeError: sample_rate must be > 0 (got \{sample_rate})",
+    )
+  }
+  if frames < 1 {
+    raise EncodingError(
+      "RangeError: sample count must be a positive multiple of channels",
+    )
+  }
+  let data_bytes = frames * channels * 4
+  let out = FixedArray::make(44 + data_bytes, b'\x00')
+  buf_write_wav_header(out, 3, channels, sample_rate, 32, data_bytes)
+  let mut off = 44
+  for f = 0; f < frames; f = f + 1 {
+    for c = 0; c < channels; c = c + 1 {
+      let bits = buf.channels[c][f].reinterpret_as_uint()
+      out[off] = (bits & 0xffU).to_byte()
+      out[off + 1] = ((bits >> 8) & 0xffU).to_byte()
+      out[off + 2] = ((bits >> 16) & 0xffU).to_byte()
+      out[off + 3] = ((bits >> 24) & 0xffU).to_byte()
+      off += 4
+    }
+  }
+  Bytes::from_array(out[:])
 }

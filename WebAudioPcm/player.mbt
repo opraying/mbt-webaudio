@@ -412,23 +412,30 @@ pub fn WavPlayer::set_loading(self : WavPlayer, loading : String?) -> Unit {
 ///|
 priv struct NullAudioOps {
   mut next_handle : Int32
+  stream_channels : Map[Int32, Int32]
 }
 
 ///|
-impl AudioOps for NullAudioOps with fn create_stream(self, _rate, _ch) {
+impl AudioOps for NullAudioOps with fn create_stream(self, _rate, ch) {
   let id = self.next_handle
   self.next_handle = id + 1
+  self.stream_channels.set(id, if ch > 0 { ch } else { 1 })
   id
 }
 
 ///|
-impl AudioOps for NullAudioOps with fn destroy_stream(_self, _h) {
-  ()
+impl AudioOps for NullAudioOps with fn destroy_stream(self, h) {
+  self.stream_channels.remove(h)
 }
 
 ///|
-impl AudioOps for NullAudioOps with fn write_pcm(_self, _h, pcm) {
-  pcm.length()
+impl AudioOps for NullAudioOps with fn write_pcm(self, h, pcm) {
+  let ch = self.stream_channels.get(h).unwrap_or(1)
+  if ch > 0 {
+    pcm.length() / ch
+  } else {
+    pcm.length()
+  }
 }
 
 ///|
@@ -477,7 +484,11 @@ pub struct AudioCuePort {
 ///|
 /// Create an empty `AudioCuePort`.
 pub fn AudioCuePort::new() -> AudioCuePort {
-  { ops: { next_handle: 1, }, cues: Map([]), active_players: Map([]), }
+  {
+    ops: { next_handle: 1, stream_channels: Map([]), },
+    cues: Map([]),
+    active_players: Map([]),
+  }
 }
 
 ///|
@@ -508,10 +519,18 @@ pub fn AudioCuePort::play_cue(
     Some(p) => p
     None => return false
   }
+  match self.active_players.get(name) {
+    Some(prev) => {
+      prev.stop(Some(self.ops))
+      prev.dispose(Some(self.ops))
+    }
+    None => ()
+  }
   let player = WavPlayer::new()
   ignore(player.load_pcm(Some(self.ops), pcm))
   player.set_volume(Some(self.ops), volume)
   player.play(Some(self.ops))
+  player.pump(Some(self.ops))
   self.active_players.set(name, player)
   true
 }

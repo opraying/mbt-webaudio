@@ -680,10 +680,16 @@ fn encode_f32_le_bytes(arr : FixedArray[Float]) -> Bytes {
   if count == 0 {
     return Bytes::make(0, b'\x00')
   }
-  Bytes::makei(count * 4, fn(idx) {
-    let bits = arr[idx >> 2].reinterpret_as_uint()
-    ((bits >> ((idx & 3) * 8)) & 0xFFU).to_byte()
-  })
+  let out = FixedArray::make(count * 4, b'\x00')
+  for i = 0; i < count; i = i + 1 {
+    let bits = arr[i].reinterpret_as_uint()
+    let off = i * 4
+    out[off] = (bits & 0xFFU).to_byte()
+    out[off + 1] = ((bits >> 8) & 0xFFU).to_byte()
+    out[off + 2] = ((bits >> 16) & 0xFFU).to_byte()
+    out[off + 3] = ((bits >> 24) & 0xFFU).to_byte()
+  }
+  Bytes::from_array(out[:])
 }
 
 ///|

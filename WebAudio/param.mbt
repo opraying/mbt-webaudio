@@ -189,6 +189,7 @@ priv struct ParamState {
   mut rate : AutomationRate
   events : Array[ParamEvent]
   inputs : Array[ParamInputEdge]
+  mut needs_input_compact : Bool
 }
 
 ///|
@@ -205,6 +206,7 @@ fn ParamState::new(
     rate,
     events: [],
     inputs: [],
+    needs_input_compact: false,
   }
 }
 
@@ -601,16 +603,17 @@ fn ParamState::schedule_cancel(
   if !is_finite_d(cancel_time) || cancel_time < 0.0 {
     raise RangeError("cancel_scheduled_values requires cancel_time >= 0")
   }
-  let kept : Array[ParamEvent] = []
-  for ev in self.events {
+  let mut w = 0
+  for i = 0; i < self.events.length(); i = i + 1 {
+    let ev = self.events[i]
     if param_event_time(ev) < cancel_time {
-      kept.push(ev)
+      if w != i {
+        self.events[w] = ev
+      }
+      w += 1
     }
   }
-  self.events.clear()
-  for ev in kept {
-    self.events.push(ev)
-  }
+  self.events.truncate(w)
 }
 
 ///|
@@ -622,15 +625,16 @@ fn ParamState::schedule_cancel_and_hold(
     raise RangeError("cancel_and_hold_at_time requires cancel_time >= 0")
   }
   let held = eval_intrinsic_at(self, cancel_time)
-  let kept : Array[ParamEvent] = []
-  for ev in self.events {
+  let mut w = 0
+  for i = 0; i < self.events.length(); i = i + 1 {
+    let ev = self.events[i]
     if param_event_time(ev) < cancel_time {
-      kept.push(ev)
+      if w != i {
+        self.events[w] = ev
+      }
+      w += 1
     }
   }
-  self.events.clear()
-  for ev in kept {
-    self.events.push(ev)
-  }
+  self.events.truncate(w)
   insert_param_event(self.events, SetValue(held, cancel_time))
 }

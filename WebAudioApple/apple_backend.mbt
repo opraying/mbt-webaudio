@@ -241,12 +241,34 @@ pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn close(
 }
 
 ///|
+
+///|
+fn apple_bytes_f32_le(raw : Bytes, offset : Int32) -> Float {
+  let bits = raw[offset].to_uint() |
+    (raw[offset + 1].to_uint() << 8) |
+    (raw[offset + 2].to_uint() << 16) |
+    (raw[offset + 3].to_uint() << 24)
+  Float::reinterpret_from_uint(bits)
+}
+
+///|
 pub impl @WebAudio.AudioOutputStreamHandle for AppleAudioStream with fn push_f32_bytes(
   self,
   pcm_le,
 ) {
-  let bytes = pcm_le.to_owned()
-  self.inner.push_f32_bytes(bytes)
+  let ch = self.inner.channels()
+  if ch <= 0 || pcm_le.length() <= 0 {
+    return 0
+  }
+  let frames = pcm_le.length() / (ch * 4)
+  if frames <= 0 {
+    return 0
+  }
+  self.inner.push_f32_bytes(
+    pcm_le.data(),
+    offset=pcm_le.start_offset(),
+    frame_count=frames,
+  )
 }
 
 ///|
@@ -404,7 +426,12 @@ pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_byt
   let uuid = @Foundation.NSUUID::random().to_str()
   let tmp_dir = @Foundation.ns_temporary_directory()
   let path = "\{tmp_dir}mbt-webaudio-dec-\{uuid}-\{seq}.\{ext}"
-  let owned = data.to_owned()
+  let owned = if data.start_offset() == 0 &&
+    data.length() == data.data().length() {
+    data.data()
+  } else {
+    data.to_owned()
+  }
   let ns_data = @Foundation.NSData::data_with_bytes(
     owned,
     length=owned.length().to_uint64(),
@@ -479,8 +506,11 @@ pub impl @WebAudio.AudioCodecDriver for AppleAudioCodec with fn decode_audio_byt
         continue
       }
       let dst = planes[c]
-      for f = 0; f < got; f = f + 1 {
-        dst.push(cptr.read_f32(offset=(f * 4).to_int64()))
+      let raw = cptr.read_bytes(got * 4)
+      let avail = raw.length() / 4
+      let count = if avail < got { avail } else { got }
+      for f = 0; f < count; f = f + 1 {
+        dst.push(apple_bytes_f32_le(raw, f * 4))
       }
     }
     written += got
@@ -569,9 +599,12 @@ pub fn AppleAudioInputStream::open(
     channels=eff_ch,
     capacity_frames=32768,
   )
+  let sr_fifth = (hw_sr / 5.0).to_int()
+  let init_frames = if sr_fifth > 4800 { sr_fifth } else { 4800 }
   let scratch_ref : Ref[FixedArray[Float]] = {
-    val: FixedArray::make(1024 * eff_ch, Float::from_double(0.0)),
+    val: FixedArray::make(init_frames * eff_ch, Float::from_double(0.0)),
   }
+  let interleaved_fmt = tap_fmt.is_interleaved()
   input_node.install_tap_on_bus(0UL, buffer_size=1024U, format=Some(tap_fmt), block=fn(
     pcm_buf,
     _when,
@@ -589,22 +622,31 @@ pub fn AppleAudioInputStream::open(
       scratch_ref.val = FixedArray::make(need, Float::from_double(0.0))
     }
     let interleaved = scratch_ref.val
-    if pcm_buf.as_avaudiobuffer().format().is_interleaved() {
+    if interleaved_fmt {
       let cptr0 = ch_ptrs.read_ptr(0L)
       if cptr0.is_null() {
         return
       }
-      for k = 0; k < need; k = k + 1 {
-        interleaved[k] = cptr0.read_f32(offset=(k * 4).to_int64())
+      let raw = cptr0.read_bytes(need * 4)
+      let avail = raw.length() / 4
+      let count = if avail < need { avail } else { need }
+      for k = 0; k < count; k = k + 1 {
+        interleaved[k] = apple_bytes_f32_le(raw, k * 4)
       }
     } else {
       for c = 0; c < eff_ch; c = c + 1 {
         let cptr = ch_ptrs.read_ptr((c * 8).to_int64())
         if cptr.is_null() {
+          for f = 0; f < n; f = f + 1 {
+            interleaved[f * eff_ch + c] = Float::from_double(0.0)
+          }
           continue
         }
-        for f = 0; f < n; f = f + 1 {
-          interleaved[f * eff_ch + c] = cptr.read_f32(offset=(f * 4).to_int64())
+        let raw = cptr.read_bytes(n * 4)
+        let avail = raw.length() / 4
+        let count = if avail < n { avail } else { n }
+        for f = 0; f < count; f = f + 1 {
+          interleaved[f * eff_ch + c] = apple_bytes_f32_le(raw, f * 4)
         }
       }
     }

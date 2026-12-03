@@ -41,6 +41,47 @@ fn js_buf_to_mbt(
 }
 
 ///|
+fn write_f32_array_from_floats(
+  dst : @ArrayBuffer.Float32Array,
+  src : ArrayView[Float],
+  count : Int32,
+) -> Unit raise @WebAudio.AudioError {
+  if count <= 0 {
+    return
+  }
+  let chunk_size = 4096
+  let scratch_len = if count < chunk_size { count } else { chunk_size }
+  let scratch = FixedArray::make(scratch_len, 0.0)
+  let dst_any = dst.as_any()
+  let mut off = 0
+  while off < count {
+    let rem = count - off
+    let n = if rem < chunk_size { rem } else { chunk_size }
+    if n == scratch_len {
+      for i = 0; i < n; i = i + 1 {
+        scratch[i] = src[off + i].to_double()
+      }
+      ignore(
+        dst_any.call_method("set", [
+          @JsRuntime.any(scratch),
+          @JsRuntime.any(off),
+        ]) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    } else {
+      let tail = FixedArray::makei(n, fn(i) { src[off + i].to_double() })
+      ignore(
+        dst_any.call_method("set", [@JsRuntime.any(tail), @JsRuntime.any(off)]) catch {
+          err => raise js_err_to_audio_error(err)
+        },
+      )
+    }
+    off += n
+  }
+}
+
+///|
 fn mbt_buf_to_js(
   base : @JsAudio.BaseAudioContext,
   buf : @WebAudio.AudioBuffer,
@@ -61,9 +102,7 @@ fn mbt_buf_to_js(
     } else {
       dst.length()
     }
-    for i = 0; i < n; i = i + 1 {
-      dst.set(i, src[i].to_double())
-    }
+    write_f32_array_from_floats(dst, src[:], n)
   }
   js_buf
 }
@@ -943,7 +982,12 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn context_decode_a
   match self.contexts.get(ctx_id) {
     None => on_err(@WebAudio.AudioError::InvalidState("Unknown context"))
     Some(slot) => {
-      let bytes = data.to_owned()
+      let bytes = if data.start_offset() == 0 &&
+        data.length() == data.data().length() {
+        data.data()
+      } else {
+        data.to_owned()
+      }
       @JsRuntime.run_async(async fn() {
         try {
           let js_buf = slot.base.decode_audio_bytes(bytes)
@@ -1977,9 +2021,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn filter_get_frequ
       let p_arr = @ArrayBuffer.Float32Array::new(len) catch {
         err => raise js_err_to_audio_error(err)
       }
-      for i = 0; i < len; i = i + 1 {
-        f_arr.set(i, freq_hz[i].to_double())
-      }
+      write_f32_array_from_floats(f_arr, freq_hz, len)
       match node {
         BiquadFilter(n) =>
           n.get_frequency_response_f32(f_arr, m_arr, p_arr) catch {
@@ -2025,9 +2067,7 @@ pub impl @WebAudio.AudioBackend for BrowserAudioBackend with fn wave_shaper_set_
           let f32 = @ArrayBuffer.Float32Array::new(c.length()) catch {
             err => raise js_err_to_audio_error(err)
           }
-          for i = 0; i < c.length(); i = i + 1 {
-            f32.set(i, c[i].to_double())
-          }
+          write_f32_array_from_floats(f32, c, c.length())
           n.set_curve_f32(Some(f32))
         }
         None => n.set_curve_f32(None)
@@ -2467,6 +2507,7 @@ fn open_browser_pcm_stream(
       _ => @JsRuntime.undefined()
     }
     if !@JsRuntime.is_nullish(p) {
+      let ch_scratch_ref : Ref[Array[FixedArray[Double]]] = { val: [], }
       let on_proc = @JsRuntime.from_fn1(fn(ev : @JsRuntime.Any) {
         let out_any = ev.get("outputBuffer")
         if @JsRuntime.is_nullish(out_any) {
@@ -2475,6 +2516,14 @@ fn open_browser_pcm_stream(
         let out : @JsAudio.AudioBuffer = @JsRuntime.from_any(out_any)
         let n = out.length()
         let out_ch = out.number_of_channels()
+        if out_ch <= 0 || n <= 0 {
+          return
+        }
+        let mut scratch = ch_scratch_ref.val
+        if scratch.length() != out_ch || scratch[0].length() != n {
+          scratch = Array::makei(out_ch, fn(_) { FixedArray::make(n, 0.0) })
+          ch_scratch_ref.val = scratch
+        }
         let ch_data : Array[@ArrayBuffer.Float32Array] = []
         for c = 0; c < out_ch; c = c + 1 {
           let arr = out.get_channel_data(c) catch { _ => return }
@@ -2484,20 +2533,26 @@ fn open_browser_pcm_stream(
           if state.buffered > 0 && !state.closed {
             let base = state.read_pos * state.channels
             for c = 0; c < out_ch; c = c + 1 {
-              let sample = if c < state.channels {
+              scratch[c][i] = if c < state.channels {
                 state.ring[base + c].to_double()
               } else {
                 0.0
               }
-              ch_data[c].set(i, sample)
             }
             state.read_pos = (state.read_pos + 1) % state.cap
             state.buffered -= 1
           } else {
             for c = 0; c < out_ch; c = c + 1 {
-              ch_data[c].set(i, 0.0)
+              scratch[c][i] = 0.0
             }
           }
+        }
+        for c = 0; c < out_ch; c = c + 1 {
+          ignore(
+            ch_data[c].as_any().call_method("set", [@JsRuntime.any(scratch[c])]) catch {
+              _ => @JsRuntime.undefined()
+            },
+          )
         }
       })
       p.set("onaudioprocess", on_proc)

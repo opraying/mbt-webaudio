@@ -398,3 +398,173 @@ test "WebAudio: DSP edge cases (negative rate intro, huge detune, WAV 0x7FFFFFFF
   let out4 = g4.start_rendering_sync()
   assert_true((out4.get_channel_data(0)[64].to_double() - 0.5).abs() < 1.0e-4)
 }
+
+///|
+test "WebAudio v0.5.2 DSP hardening: NaN/Inf recovery, Convolver 2ch->1ch->2ch, entered loop, >8ch input, silent_out" {
+  // 1. DynamicsCompressor & BiquadFilter survive +Inf/NaN impulse and extreme gain/Q
+  let ctx1 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=512,
+    sample_rate=48000.0,
+  )
+  let imp = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=512,
+    sample_rate=48000.0,
+  )
+  let ic = imp.get_channel_data(0)
+  for i = 0; i < 512; i = i + 1 {
+    ic[i] = 0.25F
+  }
+  ic[10] = Float::from_double(1.0 / 0.0)
+  ic[11] = Float::from_double(0.0 / 0.0)
+  let src1 = ctx1.create_buffer_source()
+  src1.set_buffer(Some(imp))
+  let bq = ctx1.create_biquad_filter()
+  bq.set_type(@WebAudio.BiquadFilterType::Lowpass)
+  bq.q().set_value(20000.0)
+  bq.gain().set_value(20000.0)
+  let comp = ctx1.create_dynamics_compressor()
+  src1.connect(bq)
+  bq.connect(comp)
+  comp.connect(ctx1.destination())
+  src1.start()
+  let out1 = ctx1.start_rendering_sync()
+  let out1c = out1.get_channel_data(0)
+  for i = 256; i < 512; i = i + 1 {
+    let v = out1c[i].to_double()
+    assert_true(!v.is_nan() && !v.is_inf())
+  }
+
+  // 2. ConvolverNode: 2ch -> 1ch -> 2ch leaves no stale R-channel ghost echo
+  let ctx2 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=512,
+    sample_rate=48000.0,
+  )
+  let ir = @WebAudio.AudioBuffer::new(
+    number_of_channels=2,
+    length=128,
+    sample_rate=48000.0,
+  )
+  // Impulse at delay 64 on both channels
+  ir.get_channel_data(0)[64] = 1.0F
+  ir.get_channel_data(1)[64] = 1.0F
+  let conv = ctx2.create_convolver()
+  conv.set_normalize(false)
+  conv.set_buffer(Some(ir))
+  conv.connect(ctx2.destination())
+  // Stereo source active only in quantum 0 (R channel loud = 1.0, L = 0.0)
+  let st_buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=2,
+    length=128,
+    sample_rate=48000.0,
+  )
+  for i = 0; i < 128; i = i + 1 {
+    st_buf.get_channel_data(1)[i] = 1.0F
+  }
+  let s_st = ctx2.create_buffer_source()
+  s_st.set_buffer(Some(st_buf))
+  s_st.connect(conv)
+  s_st.start(when=0.0)
+  // Silence stereo burst from 128..384 so R history flushes while mono runs
+  let mono_buf = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=256,
+    sample_rate=48000.0,
+  )
+  let s_mono = ctx2.create_buffer_source()
+  s_mono.set_buffer(Some(mono_buf))
+  s_mono.connect(conv)
+  s_mono.start(when=128.0 / 48000.0)
+  // Quiet stereo source at quantum 3 (frames 384..512)
+  let quiet_st = @WebAudio.AudioBuffer::new(
+    number_of_channels=2,
+    length=128,
+    sample_rate=48000.0,
+  )
+  let s_st2 = ctx2.create_buffer_source()
+  s_st2.set_buffer(Some(quiet_st))
+  s_st2.connect(conv)
+  s_st2.start(when=384.0 / 48000.0)
+  let out2 = ctx2.start_rendering_sync()
+  // By frame 384, R channel history must have been zeroed during mono phase
+  for i = 384; i < 512; i = i + 1 {
+    assert_true(out2.get_channel_data(1)[i].to_double().abs() < 1.0e-5)
+  }
+
+  // 3. BufferSource: entering loop from pre-loop intro then reversing playbackRate wraps in loop
+  let ctx3 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=1,
+    length=512,
+    sample_rate=48000.0,
+  )
+  let lb = @WebAudio.AudioBuffer::new(
+    number_of_channels=1,
+    length=256,
+    sample_rate=48000.0,
+  )
+  let lbc = lb.get_channel_data(0)
+  for i = 0; i < 256; i = i + 1 {
+    lbc[i] = if i < 64 { 0.1F } else { 0.75F }
+  }
+  let s_loop = ctx3.create_buffer_source()
+  s_loop.set_buffer(Some(lb))
+  s_loop.set_loop(true)
+  s_loop.set_loop_start(64.0 / 48000.0)
+  s_loop.set_loop_end(160.0 / 48000.0)
+  // Forward through intro (0..64) into loop (64..128), then reverse at frame 128
+  ignore(s_loop.playback_rate().set_value_at_time(1.0, 0.0))
+  ignore(s_loop.playback_rate().set_value_at_time(-1.0, 128.0 / 48000.0))
+  s_loop.connect(ctx3.destination())
+  s_loop.start(offset=0.0)
+  // Also verify bufferless BufferSource start + stop retires cleanly without error
+  let s_empty = ctx3.create_buffer_source()
+  s_empty.connect(ctx3.destination())
+  s_empty.start(when=0.0)
+  s_empty.stop(when=64.0 / 48000.0)
+  let out3 = ctx3.start_rendering_sync()
+  // Frames 300..500 must still be looping inside [64, 160) (value 0.75), not ended at 0.0
+  assert_true((out3.get_channel_data(0)[400].to_double() - 0.75).abs() < 1.0e-3)
+
+  // 4. LoopbackAudioInputStream supports >8 channels (up to 32)
+  let cap16 = @WebAudio.LoopbackAudioInputStream::new(
+    sample_rate=48000.0,
+    channels=16,
+  )
+  cap16.start()
+  assert_eq(cap16.channels(), 16)
+  let in16 = FixedArray::makei(16 * 4, fn(i) {
+    Float::from_double((i % 16 + 1).to_double() * 0.05)
+  })
+  assert_eq(cap16.inject_samples(in16, frame_count=4), 4)
+  let out16 = FixedArray::make(16 * 4, 0.0F)
+  assert_eq(cap16.pull_f32_samples(out16, 4), 4)
+  assert_true((out16[15].to_double() - 0.8).abs() < 1.0e-4)
+
+  // 5. silent_out propagation across Gain -> StereoPanner -> Panner3D -> Analyser, waking on delayed start
+  let ctx5 = @WebAudio.OfflineAudioContext::new(
+    number_of_channels=2,
+    length=512,
+    sample_rate=48000.0,
+  )
+  let cs = ctx5.create_constant_source()
+  cs.offset().set_value(0.5)
+  let g = ctx5.create_gain()
+  g.gain().set_value(0.5)
+  let sp = ctx5.create_stereo_panner()
+  sp.pan().set_value(0.0)
+  let p3d = ctx5.create_panner()
+  let an = ctx5.create_analyser()
+  cs.connect(g)
+  g.connect(sp)
+  sp.connect(p3d)
+  p3d.connect(an)
+  an.connect(ctx5.destination())
+  // Start in quantum 2 (frame 256): quanta 0..1 are silent, quanta 2..3 wake immediately
+  cs.start(when=256.0 / 48000.0)
+  let out5 = ctx5.start_rendering_sync()
+  assert_eq(out5.get_channel_data(0)[10].to_double(), 0.0)
+  assert_eq(out5.get_channel_data(1)[200].to_double(), 0.0)
+  assert_true(out5.get_channel_data(0)[300].to_double().abs() > 0.05)
+}
