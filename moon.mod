@@ -40,6 +40,6 @@ import {
   "opraying/objc2@0.2.2",
   "opraying/linux@0.1.9",
   "opraying/win32@0.1.9",
-  "opraying/jni@0.1.9",
+  "opraying/jni@0.1.11",
   "opraying/js@0.2.2",
 }
