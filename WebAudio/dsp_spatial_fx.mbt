@@ -422,9 +422,26 @@ fn convolver_accum_spec(
     let xi = fdl_im[slot]
     let hr = ir_re[p]
     let hi = ir_im[p]
-    for k = 0; k < fft_n; k = k + 1 {
-      acc_re[k] += xr[k] * hr[k] - xi[k] * hi[k]
-      acc_im[k] += xr[k] * hi[k] + xi[k] * hr[k]
+    if xr.length() >= fft_n &&
+      xi.length() >= fft_n &&
+      hr.length() >= fft_n &&
+      hi.length() >= fft_n &&
+      acc_re.length() >= fft_n &&
+      acc_im.length() >= fft_n {
+      // Lengths checked once above: skip the six per-bin bounds checks.
+      for k = 0; k < fft_n; k = k + 1 {
+        let a = xr.unsafe_get(k)
+        let b = xi.unsafe_get(k)
+        let c = hr.unsafe_get(k)
+        let d = hi.unsafe_get(k)
+        acc_re.unsafe_set(k, acc_re.unsafe_get(k) + (a * c - b * d))
+        acc_im.unsafe_set(k, acc_im.unsafe_get(k) + (a * d + b * c))
+      }
+    } else {
+      for k = 0; k < fft_n; k = k + 1 {
+        acc_re[k] += xr[k] * hr[k] - xi[k] * hi[k]
+        acc_im[k] += xr[k] * hi[k] + xi[k] * hr[k]
+      }
     }
   }
 }
@@ -1200,11 +1217,7 @@ fn AudioGraph::process_compressor(
           peak = a
         }
       }
-      let in_db = if peak > 1.0e-12 {
-        db_per_ln * @math.ln(peak)
-      } else {
-        -120.0
-      }
+      let in_db = if peak > 1.0e-12 { db_per_ln * dsp_ln(peak) } else { -120.0 }
       if in_db > env {
         env = alpha_a * env + one_m_a * in_db
       } else {
@@ -1246,11 +1259,7 @@ fn AudioGraph::process_compressor(
           peak = a
         }
       }
-      let in_db = if peak > 1.0e-12 {
-        db_per_ln * @math.ln(peak)
-      } else {
-        -120.0
-      }
+      let in_db = if peak > 1.0e-12 { db_per_ln * dsp_ln(peak) } else { -120.0 }
       let thresh = st.threshold_buf[i]
       let knee = st.knee_buf[i]
       let ratio = if st.ratio_buf[i] > 1.0 { st.ratio_buf[i] } else { 1.0 }

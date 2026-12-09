@@ -508,7 +508,8 @@ fn AudioGraph::pull_node(
       } else {
         let mut max_in = 1
         let mut active_count = 0
-        let mut active_buf : Array[FixedArray[Double]] = []
+        // Shared immutable sentinel: no per-quantum empty-array allocation.
+        let mut active_buf = empty_planar
         for edge in node.inputs {
           let buf = self.pull_node_output(edge.src_id, edge.src_output)
           if buf.length() > max_in {
@@ -1621,6 +1622,7 @@ pub impl AudioBackend for AudioGraph with fn create_biquad_filter(self, _ctx_id)
       cached_q: 0.0,
       cached_g: 0.0,
       cached_coeffs: { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, },
+      scratch: BiquadScratch::new(),
     }),
   )
 }

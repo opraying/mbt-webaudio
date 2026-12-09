@@ -5,4 +5,15 @@ import {
   "moonbitlang/core/math",
 }
 
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"
+
 supported_targets = "native+js"
+
+options(
+  targets: {
+    "dsp_math_js.mbt": [ "js" ],
+    "dsp_math_nonjs.mbt": [ "not", "js" ],
+  },
+)

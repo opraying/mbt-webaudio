@@ -393,6 +393,10 @@ fn is_finite_d(v : Double) -> Bool {
 }
 
 ///|
+/// Empty planar sentinel (never mutated); see `AudioGraph::pull_node`.
+let empty_planar : Array[FixedArray[Double]] = []
+
+///|
 fn alloc_planar(channels : Int32) -> Array[FixedArray[Double]] {
   let ch = if channels < 1 { 1 } else { channels }
   Array::makei(ch, _ => FixedArray::make(RENDER_QUANTUM_FRAMES, 0.0))

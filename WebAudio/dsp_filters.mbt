@@ -24,14 +24,93 @@ fn sanitize_filter_state(v : Double) -> Double {
 }
 
 ///|
-fn compute_biquad_coeffs(
+/// Mutable biquad coefficients plus a memo of the inputs that produced them.
+/// The a-rate path refills one of these in place per sample instead of
+/// allocating a `BiquadCoeffs` record, and skips the transcendental math when
+/// a sample's (type, f, detune, Q, gain) equals the previous one.
+priv struct BiquadScratch {
+  mut b0 : Double
+  mut b1 : Double
+  mut b2 : Double
+  mut a1 : Double
+  mut a2 : Double
+  mut valid : Bool
+  mut ty : BiquadFilterType
+  mut f : Double
+  mut d : Double
+  mut q : Double
+  mut g : Double
+  // Memo of `10^(safe_q_db / 20)` (Lowpass / Highpass resonance).
+  mut q_lin_valid : Bool
+  mut q_lin_key : Double
+  mut q_lin : Double
+}
+
+///|
+fn BiquadScratch::new() -> BiquadScratch {
+  {
+    b0: 0.0,
+    b1: 0.0,
+    b2: 0.0,
+    a1: 0.0,
+    a2: 0.0,
+    valid: false,
+    ty: Lowpass,
+    f: 0.0,
+    d: 0.0,
+    q: 0.0,
+    g: 0.0,
+    q_lin_valid: false,
+    q_lin_key: 0.0,
+    q_lin: 1.0,
+  }
+}
+
+///|
+fn BiquadScratch::set(
+  self : BiquadScratch,
+  b0 : Double,
+  b1 : Double,
+  b2 : Double,
+  a1 : Double,
+  a2 : Double,
+) -> Unit {
+  self.b0 = b0
+  self.b1 = b1
+  self.b2 = b2
+  self.a1 = a1
+  self.a2 = a2
+}
+
+///|
+/// `10^(safe_q_db / 20)`, memoized on `safe_q_db` (bit-identical to calling
+/// `@math.pow` directly).
+fn BiquadScratch::q_linear(self : BiquadScratch, safe_q_db : Double) -> Double {
+  if self.q_lin_valid && self.q_lin_key == safe_q_db {
+    self.q_lin
+  } else {
+    let v = @math.pow(10.0, safe_q_db / 20.0)
+    self.q_lin_valid = true
+    self.q_lin_key = safe_q_db
+    self.q_lin = v
+    v
+  }
+}
+
+///|
+/// Fill `out` with the normalized RBJ / W3C biquad coefficients. Arithmetic is
+/// expression-for-expression identical to the previous tuple-returning
+/// implementation; `A = 10^(gain/40)` is only evaluated for the shelf /
+/// peaking types that use it.
+fn biquad_coeffs_into(
+  out : BiquadScratch,
   ty : BiquadFilterType,
   sample_rate : Double,
   freq_hz : Double,
   detune_cents : Double,
   q_val : Double,
   gain_db : Double,
-) -> BiquadCoeffs {
+) -> Unit {
   let nyquist = sample_rate * 0.5
   let safe_detune = if is_finite_d(detune_cents) {
     clamp_d(detune_cents, -120000.0, 120000.0)
@@ -60,118 +139,170 @@ fn compute_biquad_coeffs(
   }
   let norm_f = f / nyquist
   if norm_f <= 0.0 {
-    return match ty {
-      Lowpass => { b0: 0.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Highpass => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Bandpass => { b0: 0.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Notch => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Allpass => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Peaking => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Lowshelf => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
+    match ty {
+      Lowpass | Bandpass => out.set(0.0, 0.0, 0.0, 0.0, 0.0)
+      Highpass | Notch | Allpass | Peaking | Lowshelf =>
+        out.set(1.0, 0.0, 0.0, 0.0, 0.0)
       Highshelf => {
         let a = @math.pow(10.0, safe_gain_db / 20.0)
-        { b0: a, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
+        out.set(a, 0.0, 0.0, 0.0, 0.0)
       }
     }
+    return
   }
   if norm_f >= 1.0 {
-    return match ty {
-      Lowpass => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Highpass => { b0: 0.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Bandpass => { b0: 0.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Notch => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Allpass => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
-      Peaking => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
+    match ty {
+      Highpass | Bandpass => out.set(0.0, 0.0, 0.0, 0.0, 0.0)
+      Lowpass | Notch | Allpass | Peaking | Highshelf =>
+        out.set(1.0, 0.0, 0.0, 0.0, 0.0)
       Lowshelf => {
         let a = @math.pow(10.0, safe_gain_db / 20.0)
-        { b0: a, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
+        out.set(a, 0.0, 0.0, 0.0, 0.0)
       }
-      Highshelf => { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, }
     }
+    return
   }
   let w0 = @math.PI * norm_f
   let cos_w0 = @math.cos(w0)
   let sin_w0 = @math.sin(w0)
-  let a_amp = @math.pow(10.0, safe_gain_db / 40.0)
-  let (b0, b1, b2, a0, a1, a2) = match ty {
+  let mut b0 = 0.0
+  let mut b1 = 0.0
+  let mut b2 = 0.0
+  let mut a0 = 0.0
+  let mut a1 = 0.0
+  let mut a2 = 0.0
+  match ty {
     Lowpass => {
-      let alpha = sin_w0 / (2.0 * @math.pow(10.0, safe_q_db / 20.0))
+      let alpha = sin_w0 / (2.0 * out.q_linear(safe_q_db))
       let one_m = 1.0 - cos_w0
-      (0.5 * one_m, one_m, 0.5 * one_m, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+      b0 = 0.5 * one_m
+      b1 = one_m
+      b2 = 0.5 * one_m
+      a0 = 1.0 + alpha
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha
     }
     Highpass => {
-      let alpha = sin_w0 / (2.0 * @math.pow(10.0, safe_q_db / 20.0))
+      let alpha = sin_w0 / (2.0 * out.q_linear(safe_q_db))
       let one_p = 1.0 + cos_w0
-      (
-        0.5 * one_p,
-        -one_p,
-        0.5 * one_p,
-        1.0 + alpha,
-        -2.0 * cos_w0,
-        1.0 - alpha,
-      )
+      b0 = 0.5 * one_p
+      b1 = -one_p
+      b2 = 0.5 * one_p
+      a0 = 1.0 + alpha
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha
     }
     Bandpass => {
       let q_pos = if q_val > 1.0e-4 { q_val } else { 1.0e-4 }
       let alpha = sin_w0 / (2.0 * q_pos)
-      (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+      b0 = alpha
+      b1 = 0.0
+      b2 = -alpha
+      a0 = 1.0 + alpha
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha
     }
     Notch => {
       let q_pos = if q_val > 1.0e-4 { q_val } else { 1.0e-4 }
       let alpha = sin_w0 / (2.0 * q_pos)
-      (1.0, -2.0 * cos_w0, 1.0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+      b0 = 1.0
+      b1 = -2.0 * cos_w0
+      b2 = 1.0
+      a0 = 1.0 + alpha
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha
     }
     Allpass => {
       let q_pos = if q_val > 1.0e-4 { q_val } else { 1.0e-4 }
       let alpha = sin_w0 / (2.0 * q_pos)
-      (
-        1.0 - alpha,
-        -2.0 * cos_w0,
-        1.0 + alpha,
-        1.0 + alpha,
-        -2.0 * cos_w0,
-        1.0 - alpha,
-      )
+      b0 = 1.0 - alpha
+      b1 = -2.0 * cos_w0
+      b2 = 1.0 + alpha
+      a0 = 1.0 + alpha
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha
     }
     Peaking => {
+      let a_amp = @math.pow(10.0, safe_gain_db / 40.0)
       let q_pos = if q_val > 1.0e-4 { q_val } else { 1.0e-4 }
       let alpha = sin_w0 / (2.0 * q_pos)
-      (
-        1.0 + alpha * a_amp,
-        -2.0 * cos_w0,
-        1.0 - alpha * a_amp,
-        1.0 + alpha / a_amp,
-        -2.0 * cos_w0,
-        1.0 - alpha / a_amp,
-      )
+      b0 = 1.0 + alpha * a_amp
+      b1 = -2.0 * cos_w0
+      b2 = 1.0 - alpha * a_amp
+      a0 = 1.0 + alpha / a_amp
+      a1 = -2.0 * cos_w0
+      a2 = 1.0 - alpha / a_amp
     }
     Lowshelf => {
+      let a_amp = @math.pow(10.0, safe_gain_db / 40.0)
       let alpha = sin_w0 * 0.5 * 2.0.sqrt()
       let two_sq = 2.0 * a_amp.sqrt() * alpha
-      (
-        a_amp * (a_amp + 1.0 - (a_amp - 1.0) * cos_w0 + two_sq),
-        2.0 * a_amp * (a_amp - 1.0 - (a_amp + 1.0) * cos_w0),
-        a_amp * (a_amp + 1.0 - (a_amp - 1.0) * cos_w0 - two_sq),
-        a_amp + 1.0 + (a_amp - 1.0) * cos_w0 + two_sq,
-        -2.0 * (a_amp - 1.0 + (a_amp + 1.0) * cos_w0),
-        a_amp + 1.0 + (a_amp - 1.0) * cos_w0 - two_sq,
-      )
+      b0 = a_amp * (a_amp + 1.0 - (a_amp - 1.0) * cos_w0 + two_sq)
+      b1 = 2.0 * a_amp * (a_amp - 1.0 - (a_amp + 1.0) * cos_w0)
+      b2 = a_amp * (a_amp + 1.0 - (a_amp - 1.0) * cos_w0 - two_sq)
+      a0 = a_amp + 1.0 + (a_amp - 1.0) * cos_w0 + two_sq
+      a1 = -2.0 * (a_amp - 1.0 + (a_amp + 1.0) * cos_w0)
+      a2 = a_amp + 1.0 + (a_amp - 1.0) * cos_w0 - two_sq
     }
     Highshelf => {
+      let a_amp = @math.pow(10.0, safe_gain_db / 40.0)
       let alpha = sin_w0 * 0.5 * 2.0.sqrt()
       let two_sq = 2.0 * a_amp.sqrt() * alpha
-      (
-        a_amp * (a_amp + 1.0 + (a_amp - 1.0) * cos_w0 + two_sq),
-        -2.0 * a_amp * (a_amp - 1.0 + (a_amp + 1.0) * cos_w0),
-        a_amp * (a_amp + 1.0 + (a_amp - 1.0) * cos_w0 - two_sq),
-        a_amp + 1.0 - (a_amp - 1.0) * cos_w0 + two_sq,
-        2.0 * (a_amp - 1.0 - (a_amp + 1.0) * cos_w0),
-        a_amp + 1.0 - (a_amp - 1.0) * cos_w0 - two_sq,
-      )
+      b0 = a_amp * (a_amp + 1.0 + (a_amp - 1.0) * cos_w0 + two_sq)
+      b1 = -2.0 * a_amp * (a_amp - 1.0 + (a_amp + 1.0) * cos_w0)
+      b2 = a_amp * (a_amp + 1.0 + (a_amp - 1.0) * cos_w0 - two_sq)
+      a0 = a_amp + 1.0 - (a_amp - 1.0) * cos_w0 + two_sq
+      a1 = 2.0 * (a_amp - 1.0 - (a_amp + 1.0) * cos_w0)
+      a2 = a_amp + 1.0 - (a_amp - 1.0) * cos_w0 - two_sq
     }
   }
   let inv = if a0.abs() > 1.0e-18 { 1.0 / a0 } else { 1.0 }
-  { b0: b0 * inv, b1: b1 * inv, b2: b2 * inv, a1: a1 * inv, a2: a2 * inv, }
+  out.set(b0 * inv, b1 * inv, b2 * inv, a1 * inv, a2 * inv)
+}
+
+///|
+/// Memoized in-place refill: recompute only when an input differs from the
+/// previous call (NaN inputs always recompute).
+fn BiquadScratch::update(
+  self : BiquadScratch,
+  ty : BiquadFilterType,
+  sample_rate : Double,
+  freq_hz : Double,
+  detune_cents : Double,
+  q_val : Double,
+  gain_db : Double,
+) -> Unit {
+  if self.valid &&
+    self.ty == ty &&
+    self.f == freq_hz &&
+    self.d == detune_cents &&
+    self.q == q_val &&
+    self.g == gain_db {
+    return
+  }
+  biquad_coeffs_into(
+    self, ty, sample_rate, freq_hz, detune_cents, q_val, gain_db,
+  )
+  self.valid = true
+  self.ty = ty
+  self.f = freq_hz
+  self.d = detune_cents
+  self.q = q_val
+  self.g = gain_db
+}
+
+///|
+fn compute_biquad_coeffs(
+  ty : BiquadFilterType,
+  sample_rate : Double,
+  freq_hz : Double,
+  detune_cents : Double,
+  q_val : Double,
+  gain_db : Double,
+) -> BiquadCoeffs {
+  let s = BiquadScratch::new()
+  biquad_coeffs_into(s, ty, sample_rate, freq_hz, detune_cents, q_val, gain_db)
+  { b0: s.b0, b1: s.b1, b2: s.b2, a1: s.a1, a2: s.a2, }
 }
 
 ///|
@@ -194,6 +325,7 @@ priv struct BiquadState {
   mut cached_q : Double
   mut cached_g : Double
   mut cached_coeffs : BiquadCoeffs
+  scratch : BiquadScratch
 }
 
 ///|
@@ -347,8 +479,9 @@ fn AudioGraph::process_biquad(
     }
   } else {
     node.silent_out = false
+    let cf = st.scratch
     for i = 0; i < RENDER_QUANTUM_FRAMES; i = i + 1 {
-      let cf = compute_biquad_coeffs(
+      cf.update(
         st.filter_type,
         sr,
         st.freq_buf[i],

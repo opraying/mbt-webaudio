@@ -21,6 +21,9 @@ fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit 
   if n <= 1 {
     return
   }
+  if im.length() < n {
+    abort("fft_radix2_inplace: im shorter than re")
+  }
   let mut j = 0
   for i = 1; i < n; i = i + 1 {
     let mut bit = n >> 1
@@ -42,27 +45,35 @@ fn fft_radix2_inplace(re : FixedArray[Double], im : FixedArray[Double]) -> Unit 
   let mut stage = 1
   while len <= n {
     let half = len >> 1
-    let (wlen_r, wlen_i) = if stage < stage_cos.length() {
-      (stage_cos[stage], stage_sin[stage])
+    let mut wlen_r = 0.0
+    let mut wlen_i = 0.0
+    if stage < stage_cos.length() {
+      wlen_r = stage_cos[stage]
+      wlen_i = stage_sin[stage]
     } else {
       let ang = -2.0 * @math.PI / len.to_double()
-      (@math.cos(ang), @math.sin(ang))
+      wlen_r = @math.cos(ang)
+      wlen_i = @math.sin(ang)
     }
     let mut i = 0
     while i < n {
       let mut wr = 1.0
       let mut wi = 0.0
+      // `i1 = i + k + half < i + len <= n` and `im.length() >= n` (checked
+      // above): the butterfly indices are always in range.
       for k = 0; k < half; k = k + 1 {
         let i0 = i + k
         let i1 = i0 + half
-        let ur = re[i0]
-        let ui = im[i0]
-        let vr = re[i1] * wr - im[i1] * wi
-        let vi = re[i1] * wi + im[i1] * wr
-        re[i0] = ur + vr
-        im[i0] = ui + vi
-        re[i1] = ur - vr
-        im[i1] = ui - vi
+        let ur = re.unsafe_get(i0)
+        let ui = im.unsafe_get(i0)
+        let r1 = re.unsafe_get(i1)
+        let m1 = im.unsafe_get(i1)
+        let vr = r1 * wr - m1 * wi
+        let vi = r1 * wi + m1 * wr
+        re.unsafe_set(i0, ur + vr)
+        im.unsafe_set(i0, ui + vi)
+        re.unsafe_set(i1, ur - vr)
+        im.unsafe_set(i1, ui - vi)
         let next_wr = wr * wlen_r - wi * wlen_i
         wi = wr * wlen_i + wi * wlen_r
         wr = next_wr

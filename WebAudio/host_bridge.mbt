@@ -55,13 +55,11 @@ fn AudioSessionRegistry::get_ctx(
   self : AudioSessionRegistry,
   ctx_id : Int32,
 ) -> RegistryCtxSlot? {
-  match self.contexts.get(ctx_id) {
-    Some(s) => Some(s)
-    None => {
-      self.fail("Unknown audio context id \{ctx_id}")
-      None
-    }
+  let found = self.contexts.get(ctx_id)
+  if found is None {
+    self.fail("Unknown audio context id \{ctx_id}")
   }
+  found
 }
 
 ///|
@@ -78,6 +76,27 @@ fn decode_f32_le_bytes(bytes : BytesView) -> FixedArray[Float] raise AudioError 
       (bytes[off + 3].to_uint() << 24)
     Float::reinterpret_from_uint(bits)
   })
+}
+
+///|
+/// `decode_f32_le_bytes(bytes).map(to_double)` in one pass / one allocation.
+fn decode_f32_le_bytes_to_double(
+  bytes : BytesView,
+) -> FixedArray[Double] raise AudioError {
+  if bytes.length() % 4 != 0 {
+    raise RangeError("f32 byte length must be divisible by 4")
+  }
+  let n = bytes.length() / 4
+  let out = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    let off = i * 4
+    let bits = bytes[off].to_uint() |
+      (bytes[off + 1].to_uint() << 8) |
+      (bytes[off + 2].to_uint() << 16) |
+      (bytes[off + 3].to_uint() << 24)
+    out[i] = Float::reinterpret_from_uint(bits).to_double()
+  }
+  out
 }
 
 ///|
@@ -1154,8 +1173,7 @@ pub fn AudioSessionRegistry::param_schedule(
           tc_or_dur,
         )
       5 => {
-        let cf = decode_f32_le_bytes(curve_f32_le)
-        let cd = FixedArray::makei(cf.length(), fn(i) { cf[i].to_double() })
+        let cd = decode_f32_le_bytes_to_double(curve_f32_le)
         AudioBackend::param_set_value_curve(
           slot.graph,
           0,
@@ -1308,7 +1326,7 @@ pub fn AudioSessionRegistry::analyser_get_byte_time(
   let arr = FixedArray::make(n, b'\x00')
   AudioBackend::analyser_get_byte_time(slot.graph, 0, node_id, arr)
   self.ok()
-  Bytes::makei(arr.length(), fn(i) { arr[i] })
+  Bytes::from_array(arr[:])
 }
 
 ///|
@@ -1346,7 +1364,7 @@ pub fn AudioSessionRegistry::analyser_get_byte_freq(
   let arr = FixedArray::make(n, b'\x00')
   AudioBackend::analyser_get_byte_freq(slot.graph, 0, node_id, arr)
   self.ok()
-  Bytes::makei(arr.length(), fn(i) { arr[i] })
+  Bytes::from_array(arr[:])
 }
 
 ///|

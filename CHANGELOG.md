@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Allocation-free DSP hot paths (`WebAudio`)**: bit-identical output (render checksum unchanged), ~29% faster on a mixed 14-node offline graph.
+  - `BiquadFilterNode` a-rate path refills a per-node `BiquadScratch` in place instead of allocating a coefficients record per sample, memoizes unchanged inputs and `10^(Q/20)`, and only evaluates `10^(gain/40)` for peaking/shelf types.
+  - `DynamicsCompressorNode` detector uses an allocation-free `ln` (bit-identical to `@math.ln` on native; JS keeps `Math.log`) instead of `@math.ln`, whose tuple-returning `frexp` allocated per sample.
+  - Convolver spectral multiply-accumulate and the radix-2 FFT butterflies check lengths once per loop instead of per bin.
+  - Multi-input mixing no longer allocates an empty array per node per quantum.
+  - `AudioSessionRegistry`: context lookup no longer re-boxes the slot; `setValueCurveAtTime` decodes f32 LE straight to `Double` (one allocation); analyser byte getters copy once instead of per-byte closures.
 - **Zero-GIL Apple microphone capture (`WebAudioApple`)**: `AppleAudioInputStream::open` now captures through `@AudioToolbox.PcmInputStream` (AUHAL / RemoteIO `AudioUnit` + lock-free SPSC ring) instead of an `AVAudioEngine` `installTapOnBus` MoonBit block. The old tap block (MainOnly) was hopped to the main queue by `objc2`, so every capture buffer re-entered MoonBit on main, allocated a `Bytes` copy per channel, and read the engine-owned `AVAudioPCMBuffer` after the tap had returned. The real-time I/O thread now never enters MoonBit or holds a GIL source; frames are pulled on the caller thread. `AVAudioEngine` is only used once at open to query the hardware input format. Offline loopback mode is unchanged.
 
 ## 0.2.0 (2026-12-02)
