@@ -613,17 +613,40 @@ pub extend AppleAudioCodec with @WebAudio.AudioCodecDriver::{
 }
 
 ///|
-/// Apple `AVAudioEngine` microphone capture stream (with deterministic offline
-/// loopback mode for headless CI/testing).
+/// Apple microphone capture stream.
+///
+/// Live mode captures through `@AudioToolbox.PcmInputStream` (AUHAL / RemoteIO
+/// `AudioUnit` + lock-free SPSC ring): the CoreAudio I/O callback renders
+/// straight into a C ring on the real-time thread and never enters MoonBit,
+/// allocates, or takes a GIL source. MoonBit only pulls frames on the caller
+/// thread. Offline mode uses a deterministic `LoopbackAudioInputStream` for
+/// headless CI/testing.
 pub struct AppleAudioInputStream {
-  priv ring : @WebAudio.LoopbackAudioInputStream
-  priv engine : @AVFAudio.AVAudioEngine?
-  priv mut tap_installed : Bool
+  priv ring : @WebAudio.LoopbackAudioInputStream?
+  priv pcm : @AudioToolbox.PcmInputStream?
   priv mut closed : Bool
 }
 
 ///|
-/// Open a live macOS/iOS microphone capture stream via `AVAudioEngine::input_node`.
+/// Hardware input format (`sample_rate`, `channels`) reported by the default
+/// input device. AUHAL does not sample-rate-convert on its input bus, so the
+/// capture unit is opened at the device rate.
+fn apple_hw_input_format() -> (Double, Int32) {
+  let engine = @AVFAudio.AVAudioEngine::new()
+  let hw_fmt = engine.input_node().as_avaudionode().input_format_for_bus(0UL)
+  (hw_fmt.sample_rate(), hw_fmt.channel_count().reinterpret_as_int())
+}
+
+///|
+/// Wrap an already-open `@AudioToolbox.PcmInputStream` (live or offline).
+fn AppleAudioInputStream::from_pcm(
+  pcm : @AudioToolbox.PcmInputStream,
+) -> AppleAudioInputStream {
+  { ring: None, pcm: Some(pcm), closed: false, }
+}
+
+///|
+/// Open a live macOS/iOS microphone capture stream on the default input device.
 pub fn AppleAudioInputStream::open(
   sample_rate~ : Double = 48000.0,
   channels~ : Int32 = 1,
@@ -633,87 +656,24 @@ pub fn AppleAudioInputStream::open(
       "invalid AppleAudioInputStream format",
     )
   }
-  let engine = @AVFAudio.AVAudioEngine::new()
-  let input_node = engine.input_node().as_avaudionode()
-  let hw_fmt = input_node.input_format_for_bus(0UL)
-  let hw_sr = hw_fmt.sample_rate()
-  let hw_ch = hw_fmt.channel_count().reinterpret_as_int()
+  let (hw_sr, hw_ch) = apple_hw_input_format()
   if hw_sr <= 0.0 || hw_ch <= 0 || hw_ch > 32 {
     raise @WebAudio.AudioError::NotSupported(
       "Apple microphone input unavailable or has zero channels",
     )
   }
-  let eff_sr = hw_sr
-  let eff_ch = hw_ch
-  let tap_fmt = match
-    @AVFAudio.AVAudioFormat::new_with_common_format_sample_rate_channels(
-      @AVFAudio.AVAudioCommonFormat::pcm_format_float32(),
-      eff_sr,
-      eff_ch.reinterpret_as_uint(),
-      interleaved=false,
-    ) {
-    Some(f) => f
-    None => hw_fmt
+  let pcm = @AudioToolbox.PcmInputStream::open(
+    sample_rate=hw_sr,
+    channels=hw_ch,
+    frames_per_buffer=256,
+    ring_capacity_frames=32768,
+  ) catch {
+    err =>
+      raise @WebAudio.AudioError::NotSupported(
+        "WebAudioApple PcmInputStream::open failed: \{err}",
+      )
   }
-  let ring = @WebAudio.LoopbackAudioInputStream::new(
-    sample_rate=eff_sr,
-    channels=eff_ch,
-    capacity_frames=32768,
-  )
-  let sr_fifth = (hw_sr / 5.0).to_int()
-  let init_frames = if sr_fifth > 4800 { sr_fifth } else { 4800 }
-  let scratch_ref : Ref[FixedArray[Float]] = {
-    val: FixedArray::make(init_frames * eff_ch, Float::from_double(0.0)),
-  }
-  let interleaved_fmt = tap_fmt.is_interleaved()
-  input_node.install_tap_on_bus(0UL, buffer_size=1024U, format=Some(tap_fmt), block=fn(
-    pcm_buf,
-    _when,
-  ) {
-    let n = pcm_buf.frame_length().reinterpret_as_int()
-    if n <= 0 {
-      return
-    }
-    let ch_ptrs = pcm_buf.float_channel_data()
-    if ch_ptrs.is_null() {
-      return
-    }
-    let need = n * eff_ch
-    if scratch_ref.val.length() < need {
-      scratch_ref.val = FixedArray::make(need, Float::from_double(0.0))
-    }
-    let interleaved = scratch_ref.val
-    if interleaved_fmt {
-      let cptr0 = ch_ptrs.read_ptr(0L)
-      if cptr0.is_null() {
-        return
-      }
-      let raw = cptr0.read_bytes(need * 4)
-      let avail = raw.length() / 4
-      let count = if avail < need { avail } else { need }
-      for k = 0; k < count; k = k + 1 {
-        interleaved[k] = apple_bytes_f32_le(raw, k * 4)
-      }
-    } else {
-      for c = 0; c < eff_ch; c = c + 1 {
-        let cptr = ch_ptrs.read_ptr((c * 8).to_int64())
-        if cptr.is_null() {
-          for f = 0; f < n; f = f + 1 {
-            interleaved[f * eff_ch + c] = Float::from_double(0.0)
-          }
-          continue
-        }
-        let raw = cptr.read_bytes(n * 4)
-        let avail = raw.length() / 4
-        let count = if avail < n { avail } else { n }
-        for f = 0; f < count; f = f + 1 {
-          interleaved[f * eff_ch + c] = apple_bytes_f32_le(raw, f * 4)
-        }
-      }
-    }
-    ignore(ring.inject_samples(interleaved, frame_count=n))
-  })
-  { ring, engine: Some(engine), tap_installed: true, closed: false, }
+  AppleAudioInputStream::from_pcm(pcm)
 }
 
 ///|
@@ -727,7 +687,7 @@ pub fn AppleAudioInputStream::open_offline(
     channels~,
     capacity_frames=32768,
   )
-  { ring, engine: None, tap_installed: false, closed: false, }
+  { ring: Some(ring), pcm: None, closed: false, }
 }
 
 ///|
@@ -737,7 +697,18 @@ pub fn AppleAudioInputStream::inject_offline_samples(
   samples : FixedArray[Float],
   frame_count~ : Int32 = -1,
 ) -> Int32 {
-  self.ring.inject_samples(samples, frame_count~)
+  match (self.ring, self.pcm) {
+    (Some(ring), _) => ring.inject_samples(samples, frame_count~)
+    (None, Some(pcm)) =>
+      if self.closed {
+        -1
+      } else if frame_count < 0 {
+        pcm.push_offline_f32(samples)
+      } else {
+        pcm.push_offline_f32(samples, frame_count~)
+      }
+    (None, None) => -1
+  }
 }
 
 ///|
@@ -747,13 +718,12 @@ pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn star
   if self.closed {
     raise @WebAudio.AudioError::InvalidState("AppleAudioInputStream is closed")
   }
-  self.ring.start()
-  if self.engine is Some(eng) {
-    eng.start() catch {
-      err =>
-        raise @WebAudio.AudioError::InvalidState(
-          "AVAudioEngine start failed: \{err}",
-        )
+  if self.ring is Some(ring) {
+    ring.start()
+  }
+  if self.pcm is Some(pcm) {
+    pcm.start() catch {
+      err => raise apple_status_to_audio_error("PcmInputStream::start", err)
     }
   }
 }
@@ -765,9 +735,13 @@ pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn susp
   if self.closed {
     raise @WebAudio.AudioError::InvalidState("AppleAudioInputStream is closed")
   }
-  self.ring.suspend()
-  if self.engine is Some(eng) {
-    eng.pause()
+  if self.ring is Some(ring) {
+    ring.suspend()
+  }
+  if self.pcm is Some(pcm) {
+    pcm.suspend() catch {
+      err => raise apple_status_to_audio_error("PcmInputStream::suspend", err)
+    }
   }
 }
 
@@ -775,7 +749,16 @@ pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn susp
 pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn resume_(
   self,
 ) {
-  @WebAudio.AudioInputStreamHandle::start(self)
+  if self.closed {
+    raise @WebAudio.AudioError::InvalidState("AppleAudioInputStream is closed")
+  }
+  match self.pcm {
+    Some(pcm) if pcm.state() == @AudioToolbox.PcmOutputState::Suspended =>
+      pcm.resume_() catch {
+        err => raise apple_status_to_audio_error("PcmInputStream::resume", err)
+      }
+    _ => @WebAudio.AudioInputStreamHandle::start(self)
+  }
 }
 
 ///|
@@ -786,14 +769,12 @@ pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn clos
     return
   }
   self.closed = true
-  if self.engine is Some(eng) {
-    eng.stop()
-    if self.tap_installed {
-      eng.input_node().as_avaudionode().remove_tap_on_bus(0UL)
-      self.tap_installed = false
-    }
+  if self.pcm is Some(pcm) {
+    pcm.close()
   }
-  self.ring.close()
+  if self.ring is Some(ring) {
+    ring.close()
+  }
 }
 
 ///|
@@ -802,28 +783,49 @@ pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn pull
   out,
   max_frames,
 ) {
-  self.ring.pull_f32_samples(out, max_frames)
+  match (self.ring, self.pcm) {
+    (Some(ring), _) => ring.pull_f32_samples(out, max_frames)
+    (None, Some(pcm)) =>
+      if self.closed {
+        0
+      } else {
+        pcm.pull_f32_samples(out, max_frames~)
+      }
+    (None, None) => 0
+  }
 }
 
 ///|
 pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn available_read_frames(
   self,
 ) {
-  self.ring.available_read_frames()
+  match (self.ring, self.pcm) {
+    (Some(ring), _) => ring.available_read_frames()
+    (None, Some(pcm)) => if self.closed { 0 } else { pcm.available_frames() }
+    (None, None) => 0
+  }
 }
 
 ///|
 pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn sample_rate(
   self,
 ) {
-  self.ring.sample_rate()
+  match (self.ring, self.pcm) {
+    (Some(ring), _) => ring.sample_rate()
+    (None, Some(pcm)) => pcm.sample_rate()
+    (None, None) => 0.0
+  }
 }
 
 ///|
 pub impl @WebAudio.AudioInputStreamHandle for AppleAudioInputStream with fn channels(
   self,
 ) {
-  self.ring.channels()
+  match (self.ring, self.pcm) {
+    (Some(ring), _) => ring.channels()
+    (None, Some(pcm)) => pcm.channels()
+    (None, None) => 0
+  }
 }
 
 ///|

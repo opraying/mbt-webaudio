@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Zero-GIL Apple microphone capture (`WebAudioApple`)**: `AppleAudioInputStream::open` now captures through `@AudioToolbox.PcmInputStream` (AUHAL / RemoteIO `AudioUnit` + lock-free SPSC ring) instead of an `AVAudioEngine` `installTapOnBus` MoonBit block. The old tap block (MainOnly) was hopped to the main queue by `objc2`, so every capture buffer re-entered MoonBit on main, allocated a `Bytes` copy per channel, and read the engine-owned `AVAudioPCMBuffer` after the tap had returned. The real-time I/O thread now never enters MoonBit or holds a GIL source; frames are pulled on the caller thread. `AVAudioEngine` is only used once at open to query the hardware input format. Offline loopback mode is unchanged.
+
 ## 0.2.0 (2026-12-02)
 
 - **Zero custom FFI across the entire repository**: removed `WebAudioNative/` (`pcm_native.c`) and `prebuild.mbtx`. Every package in `opraying/webaudio` is now 100% pure MoonBit with zero `.c`/`.h`/`.m`/`.mm` files and zero `extern "C"` / `extern "js"` declarations in non-test code.
