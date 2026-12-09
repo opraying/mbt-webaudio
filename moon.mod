@@ -11,7 +11,7 @@
 
 name = "opraying/webaudio"
 
-version = "0.5.10"
+version = "0.5.11"
 
 repository = "https://github.com/opraying/mbt-webaudio"
 
@@ -38,8 +38,8 @@ description = "Pure-MoonBit W3C Web Audio 1.1 for native+js (zero custom FFI): t
 
 import {
   "opraying/objc2@0.9.1",
-  "opraying/linux@0.1.11",
-  "opraying/win32@0.1.18",
-  "opraying/jni@0.1.12",
+  "opraying/linux@0.1.12",
+  "opraying/win32@0.1.19",
+  "opraying/jni@0.1.13",
   "opraying/js@0.2.2",
 }
