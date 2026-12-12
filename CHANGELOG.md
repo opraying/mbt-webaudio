@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.13] - 2026-12-12
+
+_Milestone m0: pin-update._
+
 ## [0.5.12] - 2026-12-12
 
 _Milestone m0: pin-update, unpublished._
@@ -35,4 +39,5 @@ _Milestone m0: pin-update, unpublished._
 - `WebAudio`: Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `BaseAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes), pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`), `AudioOutputDriver`, and `AudioSessionRegistry` / `AudioHost`.
 - `WebAudioPcm`: RIFF/WAVE PCM codecs (`decode_wav`, `encode_wav_pcm16`, `encode_wav_f32`), `WavPlayer`, and `AudioCuePort`.
 - `WebAudioBrowser`: Browser `window.AudioContext` and `window.OfflineAudioContext` backend over `opraying/js/WebAudio`.
+
 
