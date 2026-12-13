@@ -1,26 +1,35 @@
 # opraying/webaudio
 
-Pure-MoonBit W3C Web Audio 1.1 for `native` and `js`, with **zero custom C/ObjC/JS FFI**. The typed W3C object model runs identically across Apple CoreAudio (`WebAudioApple`), Linux PulseAudio/ALSA (`WebAudioLinux`), Windows WASAPI (`WebAudioWin32`), Android AAudio/AudioTrack (`WebAudioAndroid`), browser `AudioContext`/`OfflineAudioContext` (`WebAudioBrowser`), and headless software rendering (`WebAudio`).
+Pure-MoonBit W3C Web Audio 1.1 API, 128-frame DSP engine, RIFF/WAVE PCM codecs, and multi-platform audio runtime for `native` and `js`, with zero custom C, Objective-C, or JS FFI. All hardware backends are thin pure-MoonBit adapters built over `opraying/objc2`, `opraying/linux`, `opraying/win32`, `opraying/jni`, and `opraying/js`.
 
-Tests and headless tools run deterministically in pure MoonBit with zero FFI and require no audio device.
+## Supported Targets & Environment
 
-## Scripts
+- **Targets**: `native+js` (`WebAudio` and `WebAudioPcm` run on both `native` and `js`; hardware backends target `native` or `js`).
+- **Target selection**: Platform dependencies honor `MBT_TARGET` (`macos`, `ios-sim`, `linux`, `windows`, `android`, `js`) when resolving native link flags transitively.
 
-`./scripts/webaudio-build.sh` is the entry point: `generate`, `check`, and `test`. `./scripts/ci.sh` is the full gate. `./scripts/test-platform-e2e.sh` runs the real hardware and browser W3C conformance suite. `./scripts/new-app.sh` scaffolds an example. Commands and invariants are in `AGENTS.md`.
+## Packages
 
-## Design
+- `WebAudio` (`native+js`) — Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `BaseAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes), pure-MoonBit 128-frame DSP engine (`RENDER_QUANTUM_FRAMES = 128`, `SoftwareAudioBackend`), `AudioBackend` / `AudioOutputDriver` / `AudioInputDriver` traits, `AudioHost` / `AudioSessionRegistry`, and WAV helpers (`decode_wav_bytes`, `encode_audio_buffer_wav`).
+- `WebAudioPcm` (`native+js`) — Pure-MoonBit RIFF/WAVE PCM codecs (`decode_wav`, `encode_wav_pcm16`, `encode_wav_f32`), `WavPcm`, `WavPlayer`, `AudioCuePort`, and `PcmError`.
+- `WebAudioApple` (`native`) — Apple CoreAudio/AudioToolbox backend (`AppleAudioBackend`, `AppleAudioDriver`, `AppleAudioStream`, `default_audio_context`).
+- `WebAudioLinux` (`native`) — Linux PulseAudio/ALSA backend (`LinuxAudioBackend`, `LinuxAudioDriver`, `LinuxAudioStream`, `default_audio_context`).
+- `WebAudioWin32` (`native`) — Windows WASAPI backend (`Win32AudioBackend`, `Win32AudioDriver`, `Win32AudioStream`, `default_audio_context`).
+- `WebAudioAndroid` (`native`) — Android AAudio/AudioTrack backend (`AndroidAudioBackend`, `AndroidAudioDriver`, `AndroidAudioStream`, `default_audio_context`).
+- `WebAudioBrowser` (`js`) — Browser `AudioContext` / `OfflineAudioContext` backend (`BrowserAudioBackend`, `BrowserAudioOutputDriver`, `new_audio_context`, `new_offline_audio_context`, `open_microphone_stream`).
 
-- `WebAudio` (`native+js`): Complete W3C Web Audio 1.1 typed API (`AudioContext`, `OfflineAudioContext`, `AudioBuffer`, `AudioParam`, `PeriodicWave`, `AudioListener`, and all 16 standard nodes), pure-MoonBit 128-frame DSP engine (`AudioGraph`, `SoftwareAudioBackend`), open `AudioBackend` / `AudioOutputDriver` contracts, and `AudioSessionRegistry` / `AudioHost`.
-- `WebAudioPcm` (`native+js`): Pure-MoonBit RIFF/WAVE PCM codecs and streaming cue transport.
-- `WebAudioApple` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/objc2/AudioToolbox::PcmOutputStream`.
-- `WebAudioLinux` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/linux/Audio::AudioOutputStream`.
-- `WebAudioWin32` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/win32/Audioclient::PcmOutputStream`.
-- `WebAudioAndroid` (`native`): Thin pure-MoonBit `AudioOutputDriver` & `AudioBackend` over `opraying/jni/AndroidMedia::AudioOutputStream`.
-- `WebAudioBrowser` (`js`): Thin pure-MoonBit `AudioBackend` & `AudioOutputDriver` delegating to browser `AudioContext` / `OfflineAudioContext` via typed `opraying/js/WebAudio`.
+## Usage
 
-## Example
+Add `opraying/webaudio` to `moon.mod`:
 
-`examples/hello` renders a filtered stereo chord offline and encodes a WAV buffer:
+```json
+{
+  "deps": {
+    "opraying/webaudio": "0.5.14"
+  }
+}
+```
+
+Render an offline oscillator + filter + gain graph and encode/decode WAV in pure MoonBit:
 
 ```moonbit
 fn main {
@@ -42,10 +51,17 @@ fn main {
   osc.connect_to(filter).connect_to(gain).connect(ctx.destination())
   osc.start(when=0.0) catch { err => abort("\{err}") }
   let rendered = ctx.start_rendering_sync() catch { err => abort("\{err}") }
-  println("rendered frames=" + rendered.length().to_string())
+  let wav = @WebAudio.encode_audio_buffer_wav(rendered) catch { err => abort("\{err}") }
+  println("rendered frames=\{rendered.length()} wav_bytes=\{wav.length()}")
 }
 ```
 
-## License
+## Runtime & Platform Notes
 
-Apache-2.0. Copyright the opraying contributors.
+- **Target Isolation**: Keep shared code on `WebAudio` and `WebAudioPcm` (`native+js`). Gate platform backend imports (`WebAudioApple`, `WebAudioLinux`, `WebAudioWin32`, `WebAudioAndroid`) behind `"native"` platform targets and `WebAudioBrowser` behind `"js"` targets.
+- **Deterministic Headless Rendering**: `OfflineAudioContext::start_rendering_sync()` and `SoftwareAudioBackend` run 100% in pure MoonBit with no audio hardware required.
+- **Real-Time Audio Safety**: Platform backends stream PCM over lock-free ring buffers to OS audio threads so MoonBit's runtime and GIL are never entered on real-time audio callbacks.
+
+## Changelog & License
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [LICENSE](LICENSE) for license details (Apache-2.0).
